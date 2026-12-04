@@ -1,6 +1,6 @@
 # AprilAire upstream contribution guide
 
-Status last checked 2026-12-03; verify linked PRs before starting new work.
+Status last checked 2026-12-04; verify linked PRs before starting new work.
 
 | Project | Contribution target |
 |---|---|
@@ -21,8 +21,9 @@ Status last checked 2026-12-03; verify linked PRs before starting new work.
 | [Issue #125](https://github.com/chamberlain2007/pyaprilaire/issues/125) | Closed (completed) | Umbrella 6003 findings; everything actionable landed in #126/#132. |
 | [#134](https://github.com/chamberlain2007/pyaprilaire/pull/134) / [issue #135](https://github.com/chamberlain2007/pyaprilaire/issues/135) | Open | Stale reconnects (in backoff or mid-dial) reviving a stopped or replaced `SocketClient`; cancelled reconnect leaving `reconnecting` stuck; stale protocol `connection_lost` tearing down the current connection. Supersedes chrillios's [#110](https://github.com/chamberlain2007/pyaprilaire/pull/110) after its review stalled. |
 | [#137](https://github.com/chamberlain2007/pyaprilaire/pull/137) / [issue #136](https://github.com/chamberlain2007/pyaprilaire/issues/136) | Open | Each lost connection left its `_queue_loop` running forever (one more per hourly reconnect); the protocol now cancels its queue loop, `connected_action` and NACK retries in `connection_lost`. |
+| [#139](https://github.com/chamberlain2007/pyaprilaire/pull/139) / [issue #138](https://github.com/chamberlain2007/pyaprilaire/issues/138) | Open | A 6003 NACKs CONTROL 3 and SENSORS 4 with 0x21 (and IDENTIFICATION 5 with 0x07) on every connect; these expected answers are now logged at debug instead of error. |
+| [#141](https://github.com/chamberlain2007/pyaprilaire/pull/141) / [issue #140](https://github.com/chamberlain2007/pyaprilaire/issues/140) | Open | One stray, dropped or corrupted CNT byte left the client deaf (still "connected") until reconnect; the receive buffer now resyncs on the next CRC-valid frame, as this component's `StreamDecoder` does. Not seen from a 6003 in ~500 captured frames; proven with a corrupting proxy in front of the real thermostat. |
 
-Not proposed: frame resync after a corrupted length byte. This component's `StreamDecoder` resyncs by CRC and pyaprilaire does not, but there is no 6003 capture showing misframed bytes, so there is no evidence to submit.
 
 ### home-assistant/core
 

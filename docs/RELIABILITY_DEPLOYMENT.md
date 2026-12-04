@@ -98,3 +98,20 @@ A live test on the 6003 primary zone (PZ1) used the cloud climate entity. Baseli
 | Restore | heat mode, then 21.5/22.0 | exact baseline, confirmed again 30 s later |
 
 Each write was confirmed in 2–7 s. The HVAC stayed idle throughout, and the basement zone (SZ2, range-locked) was not touched.
+
+## Hardware test of pyaprilaire develop and fixes #134, #137, #139, #141 (2026-12-04)
+
+Run from Hermes against the 6003 with the live local entry disabled for each window (about 8 minutes each) and re-enabled automatically; read-only apart from the COS write and sync every connect sends. Scripts and logs are in `~/aprilaire-tools/hwtest-20261203/` on Hermes (logs hold raw frames including the MAC; not published). Library trees: `develop` at `0a9a974`, and develop with the branches merged.
+
+| Scenario | develop | With fixes |
+|---|---|---|
+| Connect; name, model, Heat Blast, zone settings | all returned | same |
+| `_queue_loop` tasks after 4 auto-reconnects | 5 | 1 |
+| `stop_listen()` during reconnect backoff: dials afterwards | 1 (reconnected while stopped) | 0 |
+| stop + start during backoff: dials / open sockets | 2 / 2 | 1 / 1 |
+| One corrupted reply chunk via proxy (stray byte, dropped byte, CNT byte): status reads answered in the next 40 s | 0/6 each, still "connected" | 9/9 each |
+
+The 6003 accepted two simultaneous connections in the restart case. Every connect NACKs CONTROL 3 and SENSORS 4 with 0x21 and IDENTIFICATION 5 with 0x07, which develop logs at ERROR (#138). About 500 captured frames had no bad CRC, stray byte or split read; the largest frame was 52 bytes.
+
+Results were posted on [#134](https://github.com/chamberlain2007/pyaprilaire/pull/134#issuecomment-7400636575) and [#137](https://github.com/chamberlain2007/pyaprilaire/pull/137#issuecomment-7400637269), and are in issues #138 and #140. After each window HA 2026.12.0 reported both entries loaded and all 32 entities available. Nothing was deployed: this component already resyncs, owns and cancels its tasks and logs NACKs at debug, so none of these fixes change its files.
+
