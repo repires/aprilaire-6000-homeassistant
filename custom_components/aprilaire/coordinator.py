@@ -142,7 +142,7 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
             and old_device_info != new_device_info
         ):
             dr.async_get(self.hass).async_get_or_create(
-                config_entry_id=self.config_entry.entry_id, **new_device_info
+                config_entry_id=self.config_entry.entry_id, **new_device_info.as_dict()
             )
 
     async def _send_raw_read(self, domain: FunctionalDomain, attribute: int) -> None:
@@ -279,25 +279,31 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         if data is None or Attribute.MAC_ADDRESS not in data or self.unique_id is None:
             return None
 
-        device_info = DeviceInfo(
+        model_number = data.get(Attribute.MODEL_NUMBER)
+        model = (
+            EXTENDED_MODELS.get(model_number, f"Unknown ({model_number})")
+            if model_number is not None
+            else None
+        )
+
+        firmware_major_revision = data.get(Attribute.FIRMWARE_MAJOR_REVISION)
+        firmware_minor_revision = data.get(Attribute.FIRMWARE_MINOR_REVISION)
+        sw_version = (
+            None
+            if firmware_major_revision is None
+            else (
+                str(firmware_major_revision)
+                if firmware_minor_revision is None
+                else f"{firmware_major_revision}.{firmware_minor_revision:02}"
+            )
+        )
+
+        return DeviceInfo(
             identifiers={(DOMAIN, self.unique_id)},
             connections={(dr.CONNECTION_NETWORK_MAC, data[Attribute.MAC_ADDRESS])},
             name=self.create_device_name(data),
             manufacturer="AprilAire",
             hw_version=self.get_hw_version(data),
+            model=model,
+            sw_version=sw_version,
         )
-
-        model_number = data.get(Attribute.MODEL_NUMBER)
-        if model_number is not None:
-            device_info["model"] = EXTENDED_MODELS.get(model_number, f"Unknown ({model_number})")
-
-        firmware_major_revision = data.get(Attribute.FIRMWARE_MAJOR_REVISION)
-        firmware_minor_revision = data.get(Attribute.FIRMWARE_MINOR_REVISION)
-        if firmware_major_revision is not None:
-            device_info["sw_version"] = (
-                str(firmware_major_revision)
-                if firmware_minor_revision is None
-                else f"{firmware_major_revision}.{firmware_minor_revision:02}"
-            )
-
-        return device_info

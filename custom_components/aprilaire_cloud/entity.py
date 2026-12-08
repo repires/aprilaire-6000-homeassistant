@@ -150,17 +150,16 @@ class AprilaireCloudEntity(CoordinatorEntity[AprilaireCloudDataUpdateCoordinator
         if model := status.get("model"):
             name_parts.append(model)
 
-        info = DeviceInfo(
+        hardware = status.get("hardwareRev")
+        return DeviceInfo(
             identifiers={(DOMAIN, device.device_id)},
             manufacturer=MANUFACTURER,
             name=" ".join(name_parts),
             suggested_area=device.hierarchy.room_name,
             model=status.get("model"),
             sw_version=status.get("firmwareRev"),
+            hw_version=str(hardware) if hardware else None,
         )
-        if hardware := status.get("hardwareRev"):
-            info["hw_version"] = str(hardware)
-        return info
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
