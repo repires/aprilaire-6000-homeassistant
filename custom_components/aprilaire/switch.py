@@ -5,8 +5,9 @@ from typing import Any, override
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from pyaprilaire.const import Attribute
 
-from .coordinator import ATTR_HEAT_BLAST, AprilaireConfigEntry, AprilaireCoordinator
+from .coordinator import AprilaireConfigEntry, AprilaireCoordinator
 from .entity import BaseAprilaireEntity, async_add_entities_when_ready
 
 
@@ -26,7 +27,7 @@ async def async_setup_entry(
         async_add_entities,
         [
             (
-                lambda data: ATTR_HEAT_BLAST in data,
+                lambda data: Attribute.HEAT_BLAST in data,
                 lambda: [AprilaireHeatBlastSwitch(coordinator, unique_id)],
             )
         ],
@@ -50,7 +51,7 @@ class AprilaireHeatBlastSwitch(BaseAprilaireEntity, SwitchEntity):
     @override
     def is_on(self) -> bool | None:
         """Return True if Heat Blast is currently active."""
-        val = self.coordinator.data.get(ATTR_HEAT_BLAST)
+        val = self.coordinator.data.get(Attribute.HEAT_BLAST)
         if val is None:
             return None
         return int(val) == 1

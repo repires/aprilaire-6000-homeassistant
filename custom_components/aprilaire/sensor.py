@@ -22,7 +22,6 @@ from .coordinator import (
     AprilaireCoordinator,
 )
 from .entity import BaseAprilaireEntity, EntityCandidate, async_add_entities_when_ready
-from .protocol import ATTR_DAT_HIGH_LIMIT, ATTR_DAT_LOW_LIMIT, ATTR_ZONE_COUNT
 
 DEHUMIDIFICATION_STATUS_MAP: dict[StateType, str] = {
     0: "idle",
@@ -99,7 +98,7 @@ async def async_setup_entry(
             ),
             *get_candidates(AprilaireStatusSensor, coordinator, unique_id, STATUS_SENSORS),
             (
-                lambda data: ATTR_ZONE_COUNT in data,
+                lambda data: Attribute.ZONE_COUNT in data,
                 lambda: [AprilaireZoneCountSensor(coordinator, unique_id)],
             ),
         ],
@@ -342,7 +341,7 @@ class AprilaireZoneCountSensor(BaseAprilaireEntity, SensorEntity):
     @override
     def native_value(self) -> int | None:
         """Return the number of configured zones on the 6000-Series Hub."""
-        val = self.coordinator.data.get(ATTR_ZONE_COUNT)
+        val = self.coordinator.data.get(Attribute.ZONE_COUNT)
         return int(val) if val is not None else None
 
     @property
@@ -350,7 +349,7 @@ class AprilaireZoneCountSensor(BaseAprilaireEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return DAT high/low limits and location from (1, 10) and (8, 4)."""
         return {
-            "dat_low_limit_c": self.coordinator.data.get(ATTR_DAT_LOW_LIMIT),
-            "dat_high_limit_c": self.coordinator.data.get(ATTR_DAT_HIGH_LIMIT),
+            "dat_low_limit_c": self.coordinator.data.get(Attribute.DAT_LOW_LIMIT),
+            "dat_high_limit_c": self.coordinator.data.get(Attribute.DAT_HIGH_LIMIT),
             "location": self.coordinator.data.get(Attribute.LOCATION),
         }

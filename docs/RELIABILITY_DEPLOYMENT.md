@@ -115,3 +115,16 @@ The 6003 accepted two simultaneous connections in the restart case. Every connec
 
 Results were posted on [#134](https://github.com/chamberlain2007/pyaprilaire/pull/134#issuecomment-7400636575) and [#137](https://github.com/chamberlain2007/pyaprilaire/pull/137#issuecomment-7400637269), and are in issues #138 and #140. After each window HA 2026.12.0 reported both entries loaded and all 32 entities available. Nothing was deployed: this component already resyncs, owns and cancels its tasks and logs NACKs at debug, so none of these fixes change its files.
 
+
+## Local 1.4.0: migration to pyaprilaire 0.10.1 (2026-12-08, not yet deployed)
+
+pyaprilaire 0.10.1 contains everything the component's 0.9.1 adapter added: IDENTIFICATION 2 model decoding, SETUP 10 zone settings, Heat Blast read/write/COS, the IDENTIFICATION 4 name fallback, receive resync and per-connection task cleanup. Version 1.4.0 therefore deletes `aprilaire/protocol.py` and uses `AprilaireClient` directly:
+
+- `wait_for_ready` waits for IDENTIFICATION 2 with `read_mac_address_and_wait` and treats any `AprilaireResponseError` (timeout, NACK, `ConnectionLostError`) as not ready, so HA retries the setup. On a 6003 it then requests zone settings and Heat Blast, which pyaprilaire's connect reads do not include.
+- The 60 s poll uses the client's read methods, skips the sensor array once the model has refused it, and does nothing while disconnected.
+- Heat Blast writes use `set_heat_blast` and are confirmed with `read_heat_blast_and_wait`.
+- Frame pacing is gone; pyaprilaire's queue sends unpaced, which the 6003 handled on 0.10.0rc4/rc5.
+
+Offline: 68 tests pass on Python 3.14.9 with HA 2026.11.1, including a fake-transport 6003 that runs the real 0.10.1 parser, NACK handling, name fallback, Heat Blast write and reconnect/stop task cleanup. Ruff check and format pass.
+
+Before deploying, back up the live `custom_components/aprilaire` directory, then copy the new one without `protocol.py` and restart HA core so pyaprilaire 0.10.1 is installed. Check: the entry loads, all local entities are available (zone count, Heat Blast and the leaving-air sensor included), the device name and model are unchanged, one Heat Blast off/on/off round trip is confirmed, and the system log has no AprilAire errors after the hourly reconnect. Rollback: restore the backed-up directory (including `protocol.py`) and restart HA core; HA reinstalls pyaprilaire 0.9.1 from the restored manifest. No configuration or registry migration is involved.

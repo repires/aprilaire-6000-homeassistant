@@ -14,7 +14,6 @@ from pyaprilaire.const import Attribute
 
 from custom_components.aprilaire import humidifier, select, sensor, switch
 from custom_components.aprilaire.entity import async_add_entities_when_ready
-from custom_components.aprilaire.protocol import ATTR_HEAT_BLAST, ATTR_ZONE_COUNT
 
 
 class FakeCoordinator:
@@ -111,7 +110,7 @@ async def test_heat_blast_switch_appears_when_state_arrives_late():
     added, add = collect()
     await switch.async_setup_entry(None, entry, add)
     assert added == []
-    coordinator.push(**{ATTR_HEAT_BLAST: 0})
+    coordinator.push(**{Attribute.HEAT_BLAST: 0})
     assert keys(added) == ["heat_blast"]
 
 
@@ -128,7 +127,7 @@ async def test_sensors_appear_when_their_status_arrives_late():
         **{
             Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS: 0,
             Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_VALUE: 22.0,
-            ATTR_ZONE_COUNT: 2,
+            Attribute.ZONE_COUNT: 2,
         }
     )
     later = keys(added)
@@ -152,7 +151,7 @@ async def test_humidifier_and_fresh_air_appear_when_availability_arrives_late():
     assert keys(selects) == ["fan_mode", "fresh_air_event", "fresh_air_mode"]
 
 
-def _poll_coordinator(data):
+def _poll_coordinator(data, unsupported=()):
     from unittest.mock import AsyncMock
 
     from custom_components.aprilaire.coordinator import AprilaireCoordinator
@@ -161,12 +160,21 @@ def _poll_coordinator(data):
     coordinator.data = data
     reads = []
 
-    async def read(domain, attribute, timeout=5):
-        reads.append((int(domain), attribute))
+    def read(key):
+        async def _read():
+            reads.append(key)
+
+        return _read
 
     coordinator.client = SimpleNamespace(
         connected=True,
-        protocol=SimpleNamespace(read=read),
+        protocol=object(),
+        is_attribute_supported=lambda domain, attribute: (domain, attribute) not in unsupported,
+        read_sensor_values=read((5, 1)),
+        read_heat_blast=read((3, 5)),
+        read_zone_system_settings=read((1, 10)),
+        read_thermostat_iaq_available=read((2, 7)),
+        read_sensors=read((5, 2)),
         read_thermostat_status=AsyncMock(),
         read_iaq_status=AsyncMock(),
     )
@@ -196,8 +204,8 @@ async def test_poll_skips_catch_up_once_data_is_present(monkeypatch):
     coordinator, reads = _poll_coordinator(
         {
             Attribute.MODEL_NUMBER: 28,
-            ATTR_HEAT_BLAST: 0,
-            ATTR_ZONE_COUNT: 2,
+            Attribute.HEAT_BLAST: 0,
+            Attribute.ZONE_COUNT: 2,
             Attribute.HUMIDIFICATION_AVAILABLE: 2,
             Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS: 0,
         }
@@ -223,3 +231,33 @@ async def test_poll_does_not_probe_6003_attributes_on_other_models(monkeypatch):
     )
     await coordinator._poll_once()
     assert set(reads) == {(5, 1)}
+
+
+@pytest.mark.asyncio
+async def test_poll_skips_sensor_array_the_model_refused(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from pyaprilaire.const import FunctionalDomain
+
+    from custom_components.aprilaire import coordinator as module
+
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    coordinator, reads = _poll_coordinator(
+        {
+            Attribute.MODEL_NUMBER: 7,
+            Attribute.HUMIDIFICATION_AVAILABLE: 0,
+            Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS: 0,
+        },
+        unsupported={(FunctionalDomain.SENSORS, 1)},
+    )
+    await coordinator._poll_once()
+    assert reads == []
+
+
+@pytest.mark.asyncio
+async def test_poll_does_nothing_while_disconnected():
+    coordinator, reads = _poll_coordinator({Attribute.MODEL_NUMBER: 28})
+    coordinator.client.connected = False
+    await coordinator._poll_once()
+    assert reads == []
+    coordinator.client.read_thermostat_status.assert_not_awaited()
