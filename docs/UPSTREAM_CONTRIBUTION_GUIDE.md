@@ -38,10 +38,9 @@ Branch `aprilaire-late-entities` on `repires/core` ("Add AprilAire entities when
 
 ### Cloud
 
-- [Cloud #13](https://github.com/billda/ha-aprilaire-cloud/pull/13) (open, rebased on 0.4.0b5, no maintainer response since the 2026-11-26 ping): 6003 multizone setpoints. Restrict contracts to evidenced models, preserve the 8920W grid and make final-pair validation mode-aware. A similar JSON shape does not establish units, constraints or write support.
-- [Cloud #14](https://github.com/billda/ha-aprilaire-cloud/pull/14) (merged, released in 0.4.0b5 on 2026-11-17; already in this repo's fork): operating-state variants, including split cooling/heating statuses.
-- [Cloud #15](https://github.com/billda/ha-aprilaire-cloud/pull/15), [#16](https://github.com/billda/ha-aprilaire-cloud/pull/16), [#17](https://github.com/billda/ha-aprilaire-cloud/pull/17) (open, no review yet): docs on auto-created areas, coordinator shutdown/ping reconnect, deadband by moving the companion setpoint (stacked on #13).
-- [Cloud #12](https://github.com/billda/ha-aprilaire-cloud/pull/12) (open): explicit thermostat settings `scale` as display-unit evidence; distinguish display preference from Celsius wire values.
+- Cloud [#12](https://github.com/billda/ha-aprilaire-cloud/pull/12) through [#17](https://github.com/billda/ha-aprilaire-cloud/pull/17): all merged and released in 0.4.0 (2026-12-09) and 0.4.1. billda then switched the Celsius-display deadband from 2.0 °C to 1.5 °C (`7b64b6a`), measured on our 6003 in [#9](https://github.com/billda/ha-aprilaire-cloud/issues/9).
+- [Cloud #20](https://github.com/billda/ha-aprilaire-cloud/issues/20): HACS default listing, submitted by billda as hacs/default#16051.
+- This repo's `custom_components/aprilaire_cloud` is billda `main` (`7b64b6a`) plus the fork-only zone range lock, kept as `docs/aprilaire_cloud-range-lock.patch`. To sync: copy upstream's `custom_components/aprilaire_cloud`, re-apply the patch, run both test suites. The directory is excluded from `ruff format` so it stays byte-identical to upstream.
 
 The cloud integrations do not use pyaprilaire, so cloud fixes never belong there.
 

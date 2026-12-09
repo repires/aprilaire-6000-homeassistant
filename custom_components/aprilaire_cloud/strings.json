@@ -168,6 +168,9 @@
     "rate_limited": {
       "message": "AprilAire Cloud is throttling requests. Retry in {seconds} seconds."
     },
+    "request_refused": {
+      "message": "AprilAire request refused: {reason}."
+    },
     "write_failed": {
       "message": "The requested AprilAire change could not be applied."
     }
@@ -189,9 +192,9 @@
         "data": {
           "safety_refresh_minutes": "Safety refresh interval (minutes)",
           "fallback_refresh_minutes": "Fallback refresh interval (minutes)",
-          "enable_extra_diagnostics": "Enable extra diagnostic entities by default",
           "range_min_c": "Temperature range minimum (°C)",
-          "range_max_c": "Temperature range maximum (°C)"
+          "range_max_c": "Temperature range maximum (°C)",
+          "enable_extra_diagnostics": "Enable extra diagnostic entities by default"
         }
       }
     },

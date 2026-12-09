@@ -188,10 +188,14 @@ class AprilaireAttachedHumidifierEntity(AprilaireCloudEntity, HumidifierEntity):
         device = coordinator.data.devices.get(device_id)
         profile = get_profile(device.profile_key) if device is not None else None
         capability = (
-            profile.capabilities(device).commands.get(CommandType.ATTACHED_HUMIDIFIER_TARGET)
+            profile.capabilities(device).commands.get(
+                CommandType.ATTACHED_HUMIDIFIER_TARGET
+            )
             if profile is not None and device is not None
             else None
         )
+        if capability is not None and capability.minimum is not None:
+            self._attr_min_humidity = capability.minimum
         if capability is not None and capability.maximum is not None:
             self._attr_max_humidity = capability.maximum
 

@@ -34,19 +34,19 @@ def test_unknown_model_cannot_gain_writes_from_numeric_json():
 
 
 def test_partial_auto_update_moves_companion_to_keep_deadband():
-    # Heat 21 -> 22 with cool at 22: cool moves up to the nearest grid value
-    # that keeps the 3F deadband (2.0C on the 0.5C grid; 1.5C is only 2.7F).
+    # Heat 21 -> 22 with cool at 22: cool moves up to keep the 1.5C gap a
+    # Celsius-display 6003 stores (billda/ha-aprilaire-cloud#9).
     result = ThermostatProfile().encode_command(
         thermostat(mode="auto"), SetThermostatSetpoints("PZ1", heat=22)
     )
-    assert result.payload == {"thermostatPZ1": {"heat": 22.0, "cool": 24.0}}
+    assert result.payload == {"thermostatPZ1": {"heat": 22.0, "cool": 23.5}}
 
 
 def test_auto_cool_change_moves_heat_down():
     result = ThermostatProfile().encode_command(
         thermostat(mode="auto", heat=21, cool=24), SetThermostatSetpoints("PZ1", heat=21, cool=22)
     )
-    assert result.payload == {"thermostatPZ1": {"heat": 20.0, "cool": 22.0}}
+    assert result.payload == {"thermostatPZ1": {"heat": 20.5, "cool": 22.0}}
 
 
 def test_auto_both_sides_changed_into_deadband_is_rejected():
@@ -57,12 +57,12 @@ def test_auto_both_sides_changed_into_deadband_is_rejected():
         )
 
 
-def test_companion_cannot_be_pushed_past_its_limit():
-    # Heat 32C (89.6F) is valid, but cool would need 34C (93.2F), above 93F.
-    with pytest.raises(CommandValidationError, match="out of range"):
-        ThermostatProfile().encode_command(
-            thermostat(mode="auto", heat=30, cool=32.5), SetThermostatSetpoints("PZ1", heat=32)
-        )
+def test_companion_moves_to_its_limit():
+    # Heat at its 32C maximum moves cool to its 33.5C maximum, 1.5C apart.
+    result = ThermostatProfile().encode_command(
+        thermostat(mode="auto", heat=30, cool=32.5), SetThermostatSetpoints("PZ1", heat=32)
+    )
+    assert result.payload == {"thermostatPZ1": {"heat": 32.0, "cool": 33.5}}
 
 
 def test_8920w_heat_side_boundary_from_issue_8_capture():
