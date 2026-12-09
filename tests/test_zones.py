@@ -235,3 +235,28 @@ def test_zone_2_device_is_linked_to_the_thermostat_without_its_mac():
     assert info["via_device"] == ("aprilaire", "02:00:00:00:00:01")
     assert "connections" not in info
     assert info["name"] == "Basement"
+
+
+def test_zone_sensors_wait_for_the_zone_name():
+    from custom_components.aprilaire.sensor import (
+        ZONE_TEMPERATURE_SENSORS,
+        AprilaireTemperatureSensor,
+        get_zone_candidates,
+    )
+
+    entry = SimpleNamespace(unique_id="02:00:00:00:00:01")
+    zone_2 = AprilaireCoordinator(SimpleNamespace(), entry, "synthetic.invalid", 7000, zone=2)
+    [(ready, build)] = get_zone_candidates(
+        AprilaireTemperatureSensor, zone_2, zone_2.unique_id, ZONE_TEMPERATURE_SENSORS
+    )
+    zone_2.data = {
+        Attribute.MAC_ADDRESS: "02:00:00:00:00:01",
+        Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS: 0,
+        Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_VALUE: 21.5,
+    }
+    assert not ready(zone_2.data)
+    zone_2.data[Attribute.NAME] = "Basement"
+    assert ready(zone_2.data)
+    [entity] = build()
+    assert entity.device_info["name"] == "Basement"
+    assert entity.unique_id == "02:00:00:00:00:01_zone2_indoor_temperature_controlling_sensor"

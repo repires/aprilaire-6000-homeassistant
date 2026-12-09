@@ -17,6 +17,11 @@ _LOGGER = logging.getLogger(__name__)
 type EntityCandidate = tuple[Callable[[dict[str, Any]], bool], Callable[[], Iterable[Entity]]]
 
 
+def zone_identified(data: dict[str, Any]) -> bool:
+    """True once a zone's connection has reported its MAC address and name."""
+    return Attribute.MAC_ADDRESS in data and Attribute.NAME in data
+
+
 @callback
 def async_add_entities_when_ready(
     config_entry: ConfigEntry,

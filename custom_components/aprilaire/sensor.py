@@ -21,7 +21,12 @@ from .coordinator import (
     AprilaireConfigEntry,
     AprilaireCoordinator,
 )
-from .entity import BaseAprilaireEntity, EntityCandidate, async_add_entities_when_ready
+from .entity import (
+    BaseAprilaireEntity,
+    EntityCandidate,
+    async_add_entities_when_ready,
+    zone_identified,
+)
 
 DEHUMIDIFICATION_STATUS_MAP: dict[StateType, str] = {
     0: "idle",
@@ -113,14 +118,38 @@ async def async_setup_entry(
             zone,
             async_add_entities,
             [
-                *get_candidates(
+                *get_zone_candidates(
                     AprilaireHumiditySensor, zone, zone.unique_id, ZONE_HUMIDITY_SENSORS
                 ),
-                *get_candidates(
+                *get_zone_candidates(
                     AprilaireTemperatureSensor, zone, zone.unique_id, ZONE_TEMPERATURE_SENSORS
                 ),
             ],
         )
+
+
+def get_zone_candidates(
+    entity_class: type[BaseAprilaireSensor],
+    coordinator: AprilaireCoordinator,
+    unique_id: str,
+    descriptions: tuple[AprilaireSensorDescription, ...],
+) -> list[EntityCandidate]:
+    """Like `get_candidates`, but build each entity only once the zone has identified.
+
+    A zone's device info (and so the entity's device and ID) comes from its
+    connection's identification and name, which arrive after setup.
+    """
+
+    def ready(data: dict[str, Any], description: AprilaireSensorDescription) -> bool:
+        return zone_identified(data) and entity_class(coordinator, description, unique_id).exists
+
+    return [
+        (
+            lambda data, description=description: ready(data, description),
+            lambda description=description: [entity_class(coordinator, description, unique_id)],
+        )
+        for description in descriptions
+    ]
 
 
 @dataclass(frozen=True, kw_only=True)
