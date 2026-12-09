@@ -347,9 +347,12 @@ class AprilaireZoneCountSensor(BaseAprilaireEntity, SensorEntity):
     @property
     @override
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return DAT high/low limits and location from (1, 10) and (8, 4)."""
+        """Return the location from (8, 4).
+
+        The DAT limits from (1, 10) are left out: pyaprilaire 0.10.1 reads
+        them from bytes 8 and 10, but the 6003 keeps them as setting indexes
+        in bytes 7 and 8, so the values were wrong.
+        """
         return {
-            "dat_low_limit_c": self.coordinator.data.get(Attribute.DAT_LOW_LIMIT),
-            "dat_high_limit_c": self.coordinator.data.get(Attribute.DAT_HIGH_LIMIT),
             "location": self.coordinator.data.get(Attribute.LOCATION),
         }
