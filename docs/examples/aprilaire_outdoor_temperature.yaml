@@ -27,6 +27,18 @@ automation:
       - trigger: state
         entity_id: weather.forecast_home
         attribute: temperature
+      # A thermostat reboot (power loss) or leaving the installer menu clears
+      # the value: the outdoor sensor goes unavailable, or the climate entity
+      # comes back after a reconnect. Resend at once instead of waiting for the
+      # next 2-minute tick. Rename these to your thermostat's entities.
+      - trigger: state
+        entity_id: sensor.upstairs_hallway_aprilaire_outdoor_temperature_controlling_sensor
+        to: unavailable
+        for: "00:00:05"
+      - trigger: state
+        entity_id: climate.upstairs_hallway_aprilaire_thermostat
+        from: unavailable
+        for: "00:00:05"
     conditions:
       - condition: template
         value_template: "{{ state_attr(source, 'temperature') is number }}"
