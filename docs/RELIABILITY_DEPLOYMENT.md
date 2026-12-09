@@ -115,3 +115,26 @@ The 6003 accepted two simultaneous connections in the restart case. Every connec
 
 Results were posted on [#134](https://github.com/chamberlain2007/pyaprilaire/pull/134#issuecomment-7400636575) and [#137](https://github.com/chamberlain2007/pyaprilaire/pull/137#issuecomment-7400637269), and are in issues #138 and #140. After each window HA 2026.12.0 reported both entries loaded and all 32 entities available. Nothing was deployed: this component already resyncs, owns and cancels its tasks and logs NACKs at debug, so none of these fixes change its files.
 
+
+## Local 1.4.0: migration to pyaprilaire 0.10.1 (deployed 2026-12-08)
+
+pyaprilaire 0.10.1 contains everything the component's 0.9.1 adapter added: IDENTIFICATION 2 model decoding, SETUP 10 zone settings, Heat Blast read/write/COS, the IDENTIFICATION 4 name fallback, receive resync and per-connection task cleanup. Version 1.4.0 therefore deletes `aprilaire/protocol.py` and uses `AprilaireClient` directly:
+
+- `wait_for_ready` waits for IDENTIFICATION 2 with `read_mac_address_and_wait` and treats any `AprilaireResponseError` (timeout, NACK, `ConnectionLostError`) as not ready, so HA retries the setup. On a 6003 it then requests zone settings and Heat Blast, which pyaprilaire's connect reads do not include.
+- The 60 s poll uses the client's read methods, skips the sensor array once the model has refused it, and does nothing while disconnected.
+- Heat Blast writes use `set_heat_blast` and are confirmed with `read_heat_blast_and_wait`.
+- Frame pacing is gone; pyaprilaire's queue sends unpaced, which the 6003 handled on 0.10.0rc4/rc5.
+
+Offline: 68 tests pass on Python 3.14.9 with HA 2026.11.1, including a fake-transport 6003 that runs the real 0.10.1 parser, NACK handling, name fallback, Heat Blast write and reconnect/stop task cleanup. Ruff check and format pass.
+
+**Deployment (2026-12-08, commit `66234bc`):**
+
+- Before the deploy, the live `custom_components/aprilaire` matched `main` (`7edf07c`) byte for byte. Backup on Matrix: `/mnt/user/backups/matrix-config-backups/2026-12-08/haos-custom_components-aprilaire-1.3.1-20261208T235440Z.tar` (a second copy is at `/mnt/data/aprilaire-backup-20261208T235440Z.tar` inside HAOS).
+- The 13 files were written through the HAOS qemu guest agent, `protocol.py` and `__pycache__` were removed, and all 13 SHA-256 hashes matched the commit. `check_config` was valid. HA core restarted at 23:55:12 UTC and answered again at 23:55:32. The HA container then had pyaprilaire 0.10.1.
+- After the restart the entry loaded and the device was unchanged ("Whole Home", 6003, Rev. B, 2.02). All 13 entities were available with the same values as the baseline, including configured zones, Heat Blast and leaving-air temperature.
+- Heat Blast round trip: on was confirmed in 0.60 s and off in 0.34 s, and each state held for 10 s.
+- At 01:00:20 UTC, after the hourly reconnect, the entry was still loaded, the device was unchanged and all 13 entities were available. The system log had no AprilAire errors, only the expected `pyaprilaire.client` WARNING group for connect-time NACKs (`SENSORS 4`, `IDENTIFICATION 5`, `CONTROL 3`).
+- The history shows Heat Blast on/off/on at 00:20:22–37, setpoint 22 → 23 → 23.5 at 00:20:29–33 and fresh air event `3hour` at 00:21:22. None of these changes has an HA context, so they arrived as COS from the thermostat keypad or app, not from the component.
+- The 00:56:00–00:56:10 unavailability is the hourly reconnect. 1.3.1 had the same ~15 s gap every hour (14:07, 15:08, … 20:09 on 2026-12-08), so it is not a regression.
+
+**Rollback:** extract the backup tar, write its `aprilaire/` folder back to `/mnt/data/supervisor/homeassistant/custom_components/aprilaire` (restoring `protocol.py`) and restart HA core. HA reinstalls pyaprilaire 0.9.1 from the restored manifest. No configuration or registry migration is involved.

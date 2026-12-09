@@ -6,7 +6,7 @@ This repository provides a local `aprilaire` override and an `aprilaire_cloud` f
 
 | Integration | Supported use |
 |---|---|
-| Local TCP (`aprilaire`, version 1.3.1) | The networked primary thermostat, IAQ/equipment telemetry, a fan-mode select, Heat Blast when its state is readable, leaving/return-air sensors when installed, and reported zone count. |
+| Local TCP (`aprilaire`, version 1.4.0) | The networked primary thermostat, IAQ/equipment telemetry, a fan-mode select, Heat Blast when its state is readable, leaving/return-air sensors when installed, and reported zone count. |
 | Cloud (`aprilaire_cloud`, fork version 0.4.2) | Reported PZ1/SZ2/SZ3 zones. Setpoint writes on 6003/6003_GS use Celsius wire values and a 0.5°C grid; 8920W/8920W_GS retain their confirmed single-zone Fahrenheit-display contract and whole-Fahrenheit grid. Unknown contracts remain read-only. Existing supported dehumidifier behavior is retained. |
 
 No inspected implementation demonstrates secondary-zone control through the tested 6003 local automation socket. Invalid selector requests do not prove that every firmware or other interface is incapable of local zoning. Cloud SZ2 writes were previously reported on one two-zone 6003 installation; other configurations require their own validation.
@@ -47,4 +47,4 @@ Offline tests disable Internet/LAN sockets and use fake transports or synthetic 
 - [Observed protocol reference](docs/PROTOCOL_6000_ZONING.md)
 - [Current upstream contribution guide](docs/UPSTREAM_CONTRIBUTION_GUIDE.md)
 
-The local component still pins pyaprilaire 0.9.1 behind its own compatibility adapter. pyaprilaire 0.10.1 (2026-12-08) now contains the adapter's 6003 decoding, name fallback, receive resync and task cleanup, but moving to it is a coordinated migration; changing only the dependency pin is insufficient. Prefer upstream/core adoption as equivalent fixes reach stable releases.
+Since 1.4.0 the local component uses pyaprilaire 0.10.1's own `AprilaireClient`; the 0.9.1 compatibility adapter (`protocol.py`) was removed because 0.10.1 contains its 6003 decoding, name fallback, receive resync and task cleanup. The component adds only Home Assistant behavior on top: the 6003 sensor fallback, catch-up polling for zone count and Heat Blast, Heat Blast read-back confirmation and late entity creation. Prefer upstream/core adoption as equivalent behavior reaches stable releases.

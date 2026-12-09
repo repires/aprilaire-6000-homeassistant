@@ -13,21 +13,18 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import BaseDataUpdateCoordinatorProtocol
+from pyaprilaire.client import AprilaireClient, AprilaireResponseError
 from pyaprilaire.const import MODELS as UPSTREAM_MODELS
-from pyaprilaire.const import Action, Attribute, FunctionalDomain
-from pyaprilaire.packet import Packet
+from pyaprilaire.const import Attribute, FunctionalDomain
 
 from .const import DOMAIN
-from .protocol import (
-    ATTR_HEAT_BLAST,
-    ATTR_ZONE_COUNT,
-    AprilaireLocalClient,
-)
 
 RECONNECT_INTERVAL = 60 * 60
 RETRY_CONNECTION_INTERVAL = 10
 WAIT_TIMEOUT = 30
 SENSOR_POLL_INTERVAL = 60
+HEAT_BLAST_CONFIRM_TIMEOUT = 5
+MODEL_6003 = 28
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,22 +57,18 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
 
         self._listeners: dict[CALLBACK_TYPE, tuple[CALLBACK_TYPE, object | None]] = {}
 
-        self.client = AprilaireLocalClient(
+        self.client = AprilaireClient(
             host,
             port,
             self.async_set_updated_data,
-            _LOGGER,
             RECONNECT_INTERVAL,
             RETRY_CONNECTION_INTERVAL,
         )
 
-        if hasattr(self.client, "data") and self.client.data:
-            self.data = self._normalize_sensors(self.client.data)
-
     def _normalize_sensors(self, data: dict[str, Any]) -> dict[str, Any]:
         """On 6003 zoned systems, controlling sensor is status 4; fall back to built-in sensor."""
         normalized = dict(data)
-        if data.get(Attribute.MODEL_NUMBER) != 28:
+        if data.get(Attribute.MODEL_NUMBER) != MODEL_6003:
             return normalized
         # Indoor humidity fallback
         hum_status = normalized.get(Attribute.INDOOR_HUMIDITY_CONTROLLING_SENSOR_STATUS)
@@ -145,10 +138,9 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
                 config_entry_id=self.config_entry.entry_id, **new_device_info.as_dict()
             )
 
-    async def _send_raw_read(self, domain: FunctionalDomain, attribute: int) -> None:
-        """Send a raw READ_REQUEST frame via the underlying protocol."""
-        if self.client.connected and self.client.protocol is not None:
-            await self.client.protocol.read(domain, attribute)
+    @property
+    def _connected(self) -> bool:
+        return self.client.connected and self.client.protocol is not None
 
     async def async_set_fan_mode(self, fan_mode_value: int) -> None:
         """Update furnace/AC blower fan mode and immediately refresh control + equipment status."""
@@ -157,27 +149,23 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         await self.client.read_thermostat_status()
 
     async def async_set_heat_blast(self, enabled: bool) -> None:
-        """Turn Heat Blast (3, 5) on or off and confirm it by reading it back.
+        """Turn Heat Blast (SCHEDULING 5) on or off and confirm it by reading it back.
 
         The thermostat does not answer the write itself; a rejected write is
         only visible as a NACK. The read-back is queued behind the write, so it
         reports the state after the write was handled.
         """
-        protocol = self.client.protocol
-        if not self.client.connected or protocol is None:
+        if not self._connected:
             raise HomeAssistantError("The AprilAire thermostat is not connected")
-        await protocol._send_packet(
-            Packet(
-                Action.WRITE,
-                FunctionalDomain.SCHEDULING,
-                5,
-                raw_data=[1 if enabled else 0],
-            )
-        )
-        result = await protocol.read(FunctionalDomain.SCHEDULING, 5)
+        await self.client.set_heat_blast(enabled)
+        try:
+            result = await self.client.read_heat_blast_and_wait(HEAT_BLAST_CONFIRM_TIMEOUT)
+        except AprilaireResponseError as err:
+            _LOGGER.debug("Heat Blast read-back failed: %s", err)
+            result = None
         await self.client.read_control()
         await self.client.read_thermostat_status()
-        if result is None or result.get(ATTR_HEAT_BLAST) != int(enabled):
+        if result is None or result.get(Attribute.HEAT_BLAST) != int(enabled):
             raise HomeAssistantError(
                 f"The thermostat did not turn Heat Blast {'on' if enabled else 'off'}"
             )
@@ -197,25 +185,29 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
 
         Right after an HA restart the 6003 can leave initialization reads
         unanswered. Zone count (SETUP 10) and Heat Blast (SCHEDULING 5) are not
-        sent by COS, so without a retry their entities would never be created.
+        sent by COS, and pyaprilaire's connect reads do not include them, so
+        without a retry their entities would never be created.
         """
+        if not self._connected:
+            return
         data = self.data
-        is_6003 = data.get(Attribute.MODEL_NUMBER) == 28
-        reads: list[tuple[FunctionalDomain, int]] = [(FunctionalDomain.SENSORS, 1)]
-        if is_6003 or ATTR_HEAT_BLAST in data:
-            reads.append((FunctionalDomain.SCHEDULING, 5))
-        if is_6003 and ATTR_ZONE_COUNT not in data:
-            reads.append((FunctionalDomain.SETUP, 10))
+        client = self.client
+        is_6003 = data.get(Attribute.MODEL_NUMBER) == MODEL_6003
+        reads: list[Callable[[], Awaitable[Any]]] = []
+        if client.is_attribute_supported(FunctionalDomain.SENSORS, 1):
+            reads.append(client.read_sensor_values)
+        if is_6003 or Attribute.HEAT_BLAST in data:
+            reads.append(client.read_heat_blast)
+        if is_6003 and Attribute.ZONE_COUNT not in data:
+            reads.append(client.read_zone_system_settings)
         if Attribute.HUMIDIFICATION_AVAILABLE not in data:
-            reads.append((FunctionalDomain.CONTROL, 7))
+            reads.append(client.read_thermostat_iaq_available)
         if Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS not in data:
-            reads.append((FunctionalDomain.SENSORS, 2))
-        for domain, attribute in reads:
-            await self._send_raw_read(domain, attribute)
+            reads.append(client.read_sensors)
+        reads += [client.read_thermostat_status, client.read_iaq_status]
+        for read in reads:
+            await read()
             await asyncio.sleep(0.35)
-        await self.client.read_thermostat_status()
-        await asyncio.sleep(0.35)
-        await self.client.read_iaq_status()
 
     async def start_listen(self) -> None:
         """Start listening for data."""
@@ -230,13 +222,27 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         self.client.stop_listen()
 
     async def wait_for_ready(self, ready_callback: Callable[[bool], Awaitable[None]]) -> bool:
-        """Wait for the client to be ready and query extended 6003 attributes."""
+        """Wait for the thermostat to identify itself, then request 6003 extras.
 
-        try:
-            await self.client.wait_ready()
-        except TimeoutError:
-            await ready_callback(False)
-            return False
+        pyaprilaire sends its own connect reads; this waits for IDENTIFICATION
+        2 (MAC and, on a 6003, the model) as Home Assistant core does. Any
+        `AprilaireResponseError` (timeout, NACK, or the connection closing
+        mid-read) means not ready, so HA retries the setup.
+        """
+        if Attribute.MAC_ADDRESS not in self.data:
+            try:
+                data = await self.client.read_mac_address_and_wait(WAIT_TIMEOUT)
+            except AprilaireResponseError as err:
+                _LOGGER.debug("Thermostat did not report its MAC address: %s", err)
+                data = None
+            if not data or Attribute.MAC_ADDRESS not in data:
+                await ready_callback(False)
+                return False
+
+        if self.data.get(Attribute.MODEL_NUMBER) == MODEL_6003:
+            await self.client.read_zone_system_settings()
+            await self.client.read_heat_blast()
+
         await ready_callback(True)
         return True
 
@@ -246,7 +252,6 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         if self._sensor_poll_task:
             await asyncio.gather(self._sensor_poll_task, return_exceptions=True)
             self._sensor_poll_task = None
-        await self.client.async_stop()
 
     @property
     def device_name(self) -> str:
