@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any, override
 
@@ -12,6 +13,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import BaseDataUpdateCoordinatorProtocol
 from pyaprilaire.client import AprilaireClient, AprilaireResponseError
 from pyaprilaire.const import MODELS as UPSTREAM_MODELS
@@ -21,6 +23,10 @@ from .const import DOMAIN
 
 RECONNECT_INTERVAL = 60 * 60
 RETRY_CONNECTION_INTERVAL = 10
+# pyaprilaire drops and reopens the socket every RECONNECT_INTERVAL, waiting 10 s before
+# reconnecting (a quick reopen can land on the thermostat's second slot, which answers as
+# Zone 2). Entities stay available through such a planned reconnect for this long.
+PLANNED_RECONNECT_GRACE = 60
 WAIT_TIMEOUT = 30
 SENSOR_POLL_INTERVAL = 60
 HEAT_BLAST_CONFIRM_TIMEOUT = 5
@@ -60,6 +66,8 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         self._port = port
 
         self._listeners: dict[CALLBACK_TYPE, tuple[CALLBACK_TYPE, object | None]] = {}
+        self._planned_reconnect_since: float | None = None
+        self._planned_reconnect_unsub: CALLBACK_TYPE | None = None
 
         self.client = AprilaireClient(
             host,
@@ -127,6 +135,7 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
 
         self._raw_data.update(data)
         self.data = self._normalize_sensors(self._raw_data)
+        self._track_planned_reconnect()
 
         self.async_update_listeners()
 
@@ -141,6 +150,39 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
             dr.async_get(self.hass).async_get_or_create(
                 config_entry_id=self.config_entry.entry_id, **new_device_info.as_dict()
             )
+
+    def _track_planned_reconnect(self) -> None:
+        """Note when a planned (periodic) reconnect starts and ends."""
+        client = getattr(self, "client", None)
+        planned = (
+            bool(getattr(client, "auto_reconnecting", False))
+            and not self.data.get(Attribute.CONNECTED)
+            and not self.data.get(Attribute.STOPPED, False)
+        )
+        if not planned:
+            self._planned_reconnect_since = None
+            unsub = getattr(self, "_planned_reconnect_unsub", None)
+            if unsub:
+                unsub()
+            self._planned_reconnect_unsub = None
+            return
+        if getattr(self, "_planned_reconnect_since", None) is None:
+            self._planned_reconnect_since = time.monotonic()
+            self._planned_reconnect_unsub = async_call_later(
+                self.hass, PLANNED_RECONNECT_GRACE, self._planned_reconnect_expired
+            )
+
+    @callback
+    def _planned_reconnect_expired(self, _now: Any) -> None:
+        """Grace is over: let entities report unavailable if still not connected."""
+        self._planned_reconnect_unsub = None
+        self.async_update_listeners()
+
+    @property
+    def in_planned_reconnect(self) -> bool:
+        """True during the first PLANNED_RECONNECT_GRACE seconds of a periodic reconnect."""
+        since = getattr(self, "_planned_reconnect_since", None)
+        return since is not None and time.monotonic() - since < PLANNED_RECONNECT_GRACE
 
     @property
     def _connected(self) -> bool:
@@ -285,6 +327,9 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
     async def async_stop(self) -> None:
         """Cancel and await all tasks owned by this entry."""
         self.stop_listen()
+        if self._planned_reconnect_unsub:
+            self._planned_reconnect_unsub()
+            self._planned_reconnect_unsub = None
         if self._sensor_poll_task:
             await asyncio.gather(self._sensor_poll_task, return_exceptions=True)
             self._sensor_poll_task = None
