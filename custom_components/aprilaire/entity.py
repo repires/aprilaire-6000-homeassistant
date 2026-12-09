@@ -71,10 +71,13 @@ class BaseAprilaireEntity(BaseCoordinatorEntity[AprilaireCoordinator]):
 
     @property
     def available(self) -> bool:
-        """Only a connected transport can provide available controls."""
-        return bool(
-            self.coordinator.data.get(Attribute.CONNECTED)
-        ) and not self.coordinator.data.get(Attribute.STOPPED, False)
+        """Available while connected, and through a short planned (hourly) reconnect."""
+        data = self.coordinator.data
+        if data.get(Attribute.STOPPED, False):
+            return False
+        if data.get(Attribute.CONNECTED):
+            return True
+        return bool(getattr(self.coordinator, "in_planned_reconnect", False))
 
     @override
     async def async_update(self) -> None:

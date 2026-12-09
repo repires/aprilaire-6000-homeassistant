@@ -138,3 +138,11 @@ Offline: 68 tests pass on Python 3.14.9 with HA 2026.11.1, including a fake-tran
 - The 00:56:00–00:56:10 unavailability is the hourly reconnect. 1.3.1 had the same ~15 s gap every hour (14:07, 15:08, … 20:09 on 2026-12-08), so it is not a regression.
 
 **Rollback:** extract the backup tar, write its `aprilaire/` folder back to `/mnt/data/supervisor/homeassistant/custom_components/aprilaire` (restoring `protocol.py`) and restart HA core. HA reinstalls pyaprilaire 0.9.1 from the restored manifest. No configuration or registry migration is involved.
+
+## 2026-12-09: planned-reconnect availability (branch fix/planned-reconnect-availability, c3ccaeb)
+
+- **Problem:** the ~15 s hourly gap noted above made every entity `unavailable` once an hour (15–46 `unavailable` transitions a day in the recorder, Nov 28 – Dec 9; a 60.25-minute period on quiet days). Downstream automations (the climate coordinator, the outdoor-temperature feed) treated each gap as an outage.
+- **Cause:** pyaprilaire's `_auto_reconnect_loop` closes the socket every `RECONNECT_INTERVAL` (3600 s) and waits 10 s before reopening. The wait stays: a fast reopen can take the thermostat's second connection slot, which answers as Zone 2.
+- **Fix:** the coordinator notes when `client.auto_reconnecting` is set and the link is down, and entities stay available for up to `PLANNED_RECONNECT_GRACE` (60 s). Unplanned drops and stops are still `unavailable` immediately; after 60 s without a connection the entities go `unavailable`.
+- **Deployed:** 07:34 UTC, `coordinator.py` and `entity.py` only. Backup: Matrix `/mnt/user/backups/ha-config-backups/2026-12-09/aprilaire-pre-reconnect-*.tar`. HA restarted; entry loaded on Zone 1 (local setpoint 22.5 = cloud Zone 1). 75 tests pass.
+- **Rollback:** extract the tar over `/mnt/data/supervisor/homeassistant/custom_components/aprilaire` and restart HA.
