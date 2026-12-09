@@ -27,6 +27,15 @@ This is a reactive HA policy, not a physical keypad lock or an authorization bou
 
 The range currently shares configured bounds within one cloud config entry; enablement and correction tasks are independent per device and zone. SZ2 does not inherently mean Basement. Entity registry IDs are preserved when display names change.
 
+## Outdoor temperature from Home Assistant
+
+With the installer setting **Outdoor Temperature Sensor = Automation**, the thermostat takes its outdoor temperature from the local connection instead of a wired sensor. That enables Humidifier Mode Automatic, the High/Low Vent Temperature limits and "HVAC Fan with Vent: Yes with High & Low limits".
+
+- Action: `aprilaire.set_outdoor_temperature` (`temperature` in °C, optional `config_entry_id`). It writes over the integration's own connection, reads the value back, and raises if the thermostat refuses it (the setting is not Automation).
+- The thermostat drops a written value after 10 minutes, and when the installer menu closes. It then shows "lost outdoor automation" on the screen and the AprilAire app sends "Outdoor temperature fault" for each zone.
+- [`docs/examples/aprilaire_outdoor_temperature.yaml`](docs/examples/aprilaire_outdoor_temperature.yaml) is a package that sends `weather.forecast_home`'s temperature every 2 minutes, on start and when the weather updates. Copy it to `/config/packages/`.
+- Before turning Automation off again, disable that automation; otherwise every run logs an error.
+
 ## Development and validation
 
 ```sh
