@@ -63,6 +63,10 @@ class FakeThermostat:
         # Installer setting "Outdoor Temperature Sensor": False = No, True = Automation.
         self.outdoor_automation = False
         self.outdoor_writes = []
+        # CONTROL 1 writes: every one is recorded; the first `ignore_control_writes`
+        # are dropped without a reply, as a 6003 does just after a cloud-app change.
+        self.control_writes = []
+        self.ignore_control_writes = 0
 
     async def connect(self, factory, host, port):
         protocol = factory()
@@ -82,6 +86,15 @@ class FakeTransport:
         action, key, sequence = data[4], tuple(data[5:7]), data[1]
         if action == 1 and key == (3, 5):  # Heat Blast write
             self.thermostat.replies[key] = [data[7]]
+            return
+        if action == 1 and key == (2, 1):  # mode, fan mode, heat and cool setpoints
+            payload = list(data[7:-1])
+            self.thermostat.control_writes.append(payload)
+            if self.thermostat.ignore_control_writes:
+                self.thermostat.ignore_control_writes -= 1
+                return
+            current = self.thermostat.replies[key]
+            self.thermostat.replies[key] = [new or old for new, old in zip(payload, current)]
             return
         if action == 1 and key == (5, 4):  # written outdoor temperature
             self.thermostat.outdoor_writes.append(data[8])
