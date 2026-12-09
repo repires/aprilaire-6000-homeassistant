@@ -21,7 +21,12 @@ from .coordinator import (
     AprilaireConfigEntry,
     AprilaireCoordinator,
 )
-from .entity import BaseAprilaireEntity, EntityCandidate, async_add_entities_when_ready
+from .entity import (
+    BaseAprilaireEntity,
+    EntityCandidate,
+    async_add_entities_when_ready,
+    zone_identified,
+)
 
 DEHUMIDIFICATION_STATUS_MAP: dict[StateType, str] = {
     0: "idle",
@@ -103,6 +108,48 @@ async def async_setup_entry(
             ),
         ],
     )
+
+    # A zone's own connection reports its indoor temperature and humidity;
+    # everything else is shared equipment and stays on the thermostat device.
+    for zone in getattr(coordinator, "secondary_zones", ()):
+        assert zone.unique_id is not None
+        async_add_entities_when_ready(
+            config_entry,
+            zone,
+            async_add_entities,
+            [
+                *get_zone_candidates(
+                    AprilaireHumiditySensor, zone, zone.unique_id, ZONE_HUMIDITY_SENSORS
+                ),
+                *get_zone_candidates(
+                    AprilaireTemperatureSensor, zone, zone.unique_id, ZONE_TEMPERATURE_SENSORS
+                ),
+            ],
+        )
+
+
+def get_zone_candidates(
+    entity_class: type[BaseAprilaireSensor],
+    coordinator: AprilaireCoordinator,
+    unique_id: str,
+    descriptions: tuple[AprilaireSensorDescription, ...],
+) -> list[EntityCandidate]:
+    """Like `get_candidates`, but build each entity only once the zone has identified.
+
+    A zone's device info (and so the entity's device and ID) comes from its
+    connection's identification and name, which arrive after setup.
+    """
+
+    def ready(data: dict[str, Any], description: AprilaireSensorDescription) -> bool:
+        return zone_identified(data) and entity_class(coordinator, description, unique_id).exists
+
+    return [
+        (
+            lambda data, description=description: ready(data, description),
+            lambda description=description: [entity_class(coordinator, description, unique_id)],
+        )
+        for description in descriptions
+    ]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -226,6 +273,14 @@ STATUS_SENSORS: tuple[AprilaireSensorDescription, ...] = (
         status_map=FAN_STATUS_MAP,
         options=list(set(FAN_STATUS_MAP.values())),
     ),
+)
+
+
+ZONE_HUMIDITY_SENSORS = tuple(
+    d for d in HUMIDITY_SENSORS if d.key == "indoor_humidity_controlling_sensor"
+)
+ZONE_TEMPERATURE_SENSORS = tuple(
+    d for d in TEMPERATURE_SENSORS if d.key == "indoor_temperature_controlling_sensor"
 )
 
 

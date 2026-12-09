@@ -63,7 +63,7 @@ async def async_setup_entry(
         auto_status_key=Attribute.HUMIDIFICATION_AVAILABLE,
         auto_status_value=1,
         default_humidity=30,
-        set_humidity_fn=coordinator.client.set_humidification_setpoint,
+        set_humidity_fn=lambda value: coordinator.client.set_humidification_setpoint(value),
     )
     dehumidifier_description = AprilaireHumidifierDescription(
         key="dehumidifier",
@@ -78,7 +78,7 @@ async def async_setup_entry(
         min_humidity=40,
         max_humidity=90,
         default_humidity=60,
-        set_humidity_fn=coordinator.client.set_dehumidification_setpoint,
+        set_humidity_fn=lambda value: coordinator.client.set_dehumidification_setpoint(value),
     )
 
     async_add_entities_when_ready(

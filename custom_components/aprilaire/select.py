@@ -46,7 +46,7 @@ async def async_setup_entry(
             event_value_key=Attribute.AIR_CLEANING_EVENT,
             mode_value_key=Attribute.AIR_CLEANING_MODE,
             is_event=True,
-            select_option_fn=coordinator.client.set_air_cleaning,
+            select_option_fn=lambda *args: coordinator.client.set_air_cleaning(*args),
         ),
         AprilaireSelectDescription(
             key="air_cleaning_mode",
@@ -55,7 +55,7 @@ async def async_setup_entry(
             event_value_key=Attribute.AIR_CLEANING_EVENT,
             mode_value_key=Attribute.AIR_CLEANING_MODE,
             is_event=False,
-            select_option_fn=coordinator.client.set_air_cleaning,
+            select_option_fn=lambda *args: coordinator.client.set_air_cleaning(*args),
         ),
     ]
     fresh_air = [
@@ -66,7 +66,7 @@ async def async_setup_entry(
             event_value_key=Attribute.FRESH_AIR_EVENT,
             mode_value_key=Attribute.FRESH_AIR_MODE,
             is_event=True,
-            select_option_fn=coordinator.client.set_fresh_air,
+            select_option_fn=lambda *args: coordinator.client.set_fresh_air(*args),
         ),
         AprilaireSelectDescription(
             key="fresh_air_mode",
@@ -75,7 +75,7 @@ async def async_setup_entry(
             event_value_key=Attribute.FRESH_AIR_EVENT,
             mode_value_key=Attribute.FRESH_AIR_MODE,
             is_event=False,
-            select_option_fn=coordinator.client.set_fresh_air,
+            select_option_fn=lambda *args: coordinator.client.set_fresh_air(*args),
         ),
     ]
 

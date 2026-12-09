@@ -6,12 +6,12 @@ This repository provides a local `aprilaire` override and an `aprilaire_cloud` f
 
 | Integration | Supported use |
 |---|---|
-| Local TCP (`aprilaire`, version 1.4.0) | The networked primary thermostat, IAQ/equipment telemetry, a fan-mode select, Heat Blast when its state is readable, leaving/return-air sensors when installed, and reported zone count. |
+| Local TCP (`aprilaire`, version 1.5.0) | The networked primary thermostat (and, with the Zone 2 option, the second zone of a two-zone 6003), IAQ/equipment telemetry, a fan-mode select, Heat Blast when its state is readable, leaving/return-air sensors when installed, and reported zone count. |
 | Cloud (`aprilaire_cloud`, fork version 0.4.2) | Reported PZ1/SZ2/SZ3 zones. Setpoint writes on 6003/6003_GS use Celsius wire values and a 0.5°C grid; 8920W/8920W_GS retain their confirmed single-zone Fahrenheit-display contract and whole-Fahrenheit grid. Unknown contracts remain read-only. Existing supported dehumidifier behavior is retained. |
 
-No inspected implementation demonstrates secondary-zone control through the tested 6003 local automation socket. Invalid selector requests do not prove that every firmware or other interface is incapable of local zoning. Cloud SZ2 writes were previously reported on one two-zone 6003 installation; other configurations require their own validation.
+The tested 6003 serves Zone 2 locally on a second connection (see [Zone 2 through a second connection](#zone-2-through-a-second-connection)). Three-zone or larger systems are untested. Cloud SZ2 writes were previously reported on one two-zone 6003 installation; other configurations require their own validation.
 
-Use one automation connection per thermostat. The custom local component overrides HA's built-in `aprilaire` integration. Keep one automation owner for each controlled setting to avoid local/cloud automations competing. Fan mode is a request; ventilation, humidification and other zones can keep the blower running. There is a fan-mode **select**, not a standalone `fan` entity.
+Don't point other local clients at the thermostat: it has one connection slot per zone, and the integration uses one (or, with Zone 2 on, both). The custom local component overrides HA's built-in `aprilaire` integration. Keep one automation owner for each controlled setting to avoid local/cloud automations competing. Fan mode is a request; ventilation, humidification and other zones can keep the blower running. There is a fan-mode **select**, not a standalone `fan` entity.
 
 ## Installation
 
@@ -26,6 +26,16 @@ Each supported 6003 secondary zone has its own temperature range-lock switch. Ne
 This is a reactive HA policy, not a physical keypad lock or an authorization boundary. Enforcement requires HA, cloud connectivity, manage access and an available device. Corrections are coalesced, limited to one attempt per zone per minute, and canceled on unload/disable. Only active single-mode setpoints are clamped; auto pairs retain at least the conservative 3°F separation. A failed correction is exposed in the switch's `last_error` attribute and retried only on a later update after the cooldown. If the switch entity is disabled, its saved policy is not activated on startup.
 
 The range currently shares configured bounds within one cloud config entry; enablement and correction tasks are independent per device and zone. SZ2 does not inherently mean Basement. Entity registry IDs are preserved when display names change.
+
+## Zone 2 through a second connection
+
+A two-zone 6003 accepts two connections on port 7000. Each new connection takes the lowest free slot: slot 1 answers as Zone 1, slot 2 as Zone 2, with that zone's own identification (model 25 and its name on the tested unit), setpoints, mode and indoor sensors. A third connection is refused. A connection keeps its zone until it closes.
+
+- Turn it on in the local integration's options: **Settings → Devices & services → AprilAire → Configure → Zone 2 (second connection)**. The entry reloads, opens the second connection after Zone 1 is ready, and adds a device named after the zone (for example "Basement", linked via the thermostat) with a climate entity and indoor temperature and humidity sensors. Shared equipment (humidifier, fresh air, Heat Blast, LAT, zone count) stays on the thermostat device.
+- Each connection's zone is taken from the model it reports (28 = Zone 1, anything else = Zone 2), not from which client opened it. If both connections drop together and come back in the other order, the integration swaps them, so writes always go out on the connection that serves the zone.
+- With Zone 2 on, both slots are in use: any other local client (a diagnostic probe, a second Home Assistant) is refused.
+- If a stale connection holds slot 1 when Home Assistant starts, Zone 1's connection answers as Zone 2; setup is then not ready and retries until the stale socket closes.
+- The cloud integration shows local Zone 2 changes late (minutes) or only after its own refresh; changes made through the cloud reach the local entities within about 10 seconds.
 
 ## Outdoor temperature from Home Assistant
 
@@ -56,4 +66,4 @@ Offline tests disable Internet/LAN sockets and use fake transports or synthetic 
 - [Observed protocol reference](docs/PROTOCOL_6000_ZONING.md)
 - [Current upstream contribution guide](docs/UPSTREAM_CONTRIBUTION_GUIDE.md)
 
-Since 1.4.0 the local component uses pyaprilaire 0.10.1's own `AprilaireClient`; the 0.9.1 compatibility adapter (`protocol.py`) was removed because 0.10.1 contains its 6003 decoding, name fallback, receive resync and task cleanup. The component adds only Home Assistant behavior on top: the 6003 sensor fallback, catch-up polling for zone count and Heat Blast, Heat Blast read-back confirmation and late entity creation. Prefer upstream/core adoption as equivalent behavior reaches stable releases.
+Since 1.4.0 the local component uses pyaprilaire 0.10.1's own `AprilaireClient`; the 0.9.1 compatibility adapter (`protocol.py`) was removed because 0.10.1 contains its 6003 decoding, name fallback, receive resync and task cleanup. The component adds only Home Assistant behavior on top: the 6003 sensor fallback, catch-up polling for zone count and Heat Blast, Heat Blast read-back confirmation, late entity creation and (1.5.0) the Zone 2 connection router. Prefer upstream/core adoption as equivalent behavior reaches stable releases.
