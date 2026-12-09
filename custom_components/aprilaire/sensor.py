@@ -104,6 +104,24 @@ async def async_setup_entry(
         ],
     )
 
+    # A zone's own connection reports its indoor temperature and humidity;
+    # everything else is shared equipment and stays on the thermostat device.
+    for zone in getattr(coordinator, "secondary_zones", ()):
+        assert zone.unique_id is not None
+        async_add_entities_when_ready(
+            config_entry,
+            zone,
+            async_add_entities,
+            [
+                *get_candidates(
+                    AprilaireHumiditySensor, zone, zone.unique_id, ZONE_HUMIDITY_SENSORS
+                ),
+                *get_candidates(
+                    AprilaireTemperatureSensor, zone, zone.unique_id, ZONE_TEMPERATURE_SENSORS
+                ),
+            ],
+        )
+
 
 @dataclass(frozen=True, kw_only=True)
 class AprilaireSensorDescription(SensorEntityDescription):
@@ -226,6 +244,14 @@ STATUS_SENSORS: tuple[AprilaireSensorDescription, ...] = (
         status_map=FAN_STATUS_MAP,
         options=list(set(FAN_STATUS_MAP.values())),
     ),
+)
+
+
+ZONE_HUMIDITY_SENSORS = tuple(
+    d for d in HUMIDITY_SENSORS if d.key == "indoor_humidity_controlling_sensor"
+)
+ZONE_TEMPERATURE_SENSORS = tuple(
+    d for d in TEMPERATURE_SENSORS if d.key == "indoor_temperature_controlling_sensor"
 )
 
 

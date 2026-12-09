@@ -156,5 +156,17 @@
         }
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "zone_2": "Zone 2 (second connection)"
+        },
+        "data_description": {
+          "zone_2": "On a 6003 with two zones, open a second connection, which the thermostat serves as Zone 2, and add a device for that zone. Both of the thermostat's connection slots are then in use, so any other local client is refused."
+        }
+      }
+    }
   }
 }

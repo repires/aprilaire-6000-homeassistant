@@ -4,12 +4,17 @@ import logging
 from typing import Any, override
 
 import probatio
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
+)
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.helpers.device_registry import format_mac
 from pyaprilaire.const import Attribute
 
-from .const import DOMAIN
+from .const import CONF_ZONE_2, DOMAIN
 from .coordinator import AprilaireCoordinator
 
 STEP_USER_DATA_SCHEMA = probatio.Schema(
@@ -26,6 +31,11 @@ class AprilaireConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Aprilaire."""
 
     VERSION = 1
+
+    @staticmethod
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlowWithReload:
+        """Return the options flow."""
+        return AprilaireOptionsFlow()
 
     @override
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -61,4 +71,25 @@ class AprilaireConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="user",
             data_schema=STEP_USER_DATA_SCHEMA,
             errors={"base": "connection_failed"},
+        )
+
+
+class AprilaireOptionsFlow(OptionsFlowWithReload):
+    """Options for an Aprilaire thermostat."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose whether to open a second connection for Zone 2."""
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+
+        return self.async_show_form(
+            step_id="init",
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(
+                        CONF_ZONE_2,
+                        default=self.config_entry.options.get(CONF_ZONE_2, False),
+                    ): bool,
+                }
+            ),
         )

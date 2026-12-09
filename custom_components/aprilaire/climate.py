@@ -31,7 +31,7 @@ from .const import (
     PRESET_VACATION,
 )
 from .coordinator import AprilaireConfigEntry
-from .entity import BaseAprilaireEntity
+from .entity import BaseAprilaireEntity, async_add_entities_when_ready
 
 HVAC_MODE_MAP = {
     1: HVACMode.OFF,
@@ -71,7 +71,21 @@ async def async_setup_entry(
 ) -> None:
     """Add climates for passed config_entry in HA."""
 
-    async_add_entities([AprilaireClimate(config_entry.runtime_data, config_entry.unique_id)])
+    coordinator = config_entry.runtime_data
+    async_add_entities([AprilaireClimate(coordinator, config_entry.unique_id)])
+
+    for zone in getattr(coordinator, "secondary_zones", ()):
+        async_add_entities_when_ready(
+            config_entry,
+            zone,
+            async_add_entities,
+            [
+                (
+                    lambda data: Attribute.MAC_ADDRESS in data and Attribute.MODE in data,
+                    lambda zone=zone: [AprilaireClimate(zone, zone.unique_id)],
+                )
+            ],
+        )
 
 
 class AprilaireClimate(BaseAprilaireEntity, ClimateEntity):

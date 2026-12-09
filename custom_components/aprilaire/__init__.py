@@ -8,9 +8,10 @@ from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.typing import ConfigType
 from pyaprilaire.const import Attribute
 
-from .const import DOMAIN
+from .const import CONF_ZONE_2, DOMAIN
 from .coordinator import AprilaireConfigEntry, AprilaireCoordinator
 from .services import async_setup_services
+from .zones import AprilaireZoneRouter
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -64,6 +65,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: AprilaireConfigEntry) ->
 
     coordinator = AprilaireCoordinator(hass, entry, host, port)
     entry.async_on_unload(coordinator.async_stop)
+
+    zone_2: AprilaireCoordinator | None = None
+    if entry.options.get(CONF_ZONE_2):
+        zone_2 = AprilaireCoordinator(hass, entry, host, port, zone=2)
+        coordinator.secondary_zones = [zone_2]
+        entry.async_on_unload(zone_2.async_stop)
+        AprilaireZoneRouter([coordinator, zone_2])
+
     await coordinator.start_listen()
 
     async def ready_callback(ready: bool) -> None:
@@ -75,8 +84,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: AprilaireConfigEntry) ->
 
             await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+            # Opened only once Zone 1 holds the first slot, so this connection
+            # normally lands on the second one (Zone 2).
+            if zone_2 is not None:
+                await zone_2.start_listen()
+
             async def _async_close(_: Event) -> None:
                 coordinator.stop_listen()
+                if zone_2 is not None:
+                    zone_2.stop_listen()
 
             entry.async_on_unload(
                 hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_close)
@@ -90,6 +106,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: AprilaireConfigEntry) ->
         await coordinator.wait_for_ready(ready_callback)
     except BaseException:
         await coordinator.async_stop()
+        if zone_2 is not None:
+            await zone_2.async_stop()
         raise
     return True
 

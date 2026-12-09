@@ -6,7 +6,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, override
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -20,6 +20,9 @@ from pyaprilaire.const import MODELS as UPSTREAM_MODELS
 from pyaprilaire.const import Attribute, FunctionalDomain
 
 from .const import DOMAIN
+
+if TYPE_CHECKING:
+    from .zones import AprilaireZoneRouter
 
 RECONNECT_INTERVAL = 60 * 60
 RETRY_CONNECTION_INTERVAL = 10
@@ -53,12 +56,22 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         config_entry: AprilaireConfigEntry | None,
         host: str,
         port: int,
+        zone: int = 1,
     ) -> None:
-        """Initialize the coordinator."""
+        """Initialize the coordinator for one zone (1 unless a second connection serves zone 2)."""
 
         self.hass = hass
         self.config_entry = config_entry
-        self.unique_id = config_entry.unique_id if config_entry else None
+        self.zone = zone
+        self.router: AprilaireZoneRouter | None = None
+        self.secondary_zones: list[AprilaireCoordinator] = []
+        entry_unique_id = config_entry.unique_id if config_entry else None
+        self.main_unique_id = entry_unique_id
+        self.unique_id = (
+            entry_unique_id
+            if zone == 1 or entry_unique_id is None
+            else f"{entry_unique_id}_zone{zone}"
+        )
         self.data: dict[str, Any] = {}
         self._sensor_poll_task: asyncio.Task[None] | None = None
         self._raw_data: dict[str, Any] = {}
@@ -69,18 +82,29 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         self._planned_reconnect_since: float | None = None
         self._planned_reconnect_unsub: CALLBACK_TYPE | None = None
 
-        self.client = AprilaireClient(
+        client = AprilaireClient(
             host,
             port,
             self.async_set_updated_data,
             RECONNECT_INTERVAL,
             RETRY_CONNECTION_INTERVAL,
         )
+        # A router may hand this client to another zone's coordinator, so the
+        # callback names the client rather than this coordinator.
+        client.data_received_callback = lambda data: self._client_data(client, data)
+        self.client = client
+
+    def _client_data(self, client: AprilaireClient, data: dict[str, Any]) -> None:
+        """Pass a client's update on, through the zone router when there is one."""
+        if self.router is not None:
+            self.router.on_data(client, data)
+        else:
+            self.async_set_updated_data(data)
 
     def _normalize_sensors(self, data: dict[str, Any]) -> dict[str, Any]:
         """On 6003 zoned systems, controlling sensor is status 4; fall back to built-in sensor."""
         normalized = dict(data)
-        if data.get(Attribute.MODEL_NUMBER) != MODEL_6003:
+        if getattr(self, "zone", 1) == 1 and data.get(Attribute.MODEL_NUMBER) != MODEL_6003:
             return normalized
         # Indoor humidity fallback
         hum_status = normalized.get(Attribute.INDOOR_HUMIDITY_CONTROLLING_SENSOR_STATUS)
@@ -313,7 +337,9 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
             except AprilaireResponseError as err:
                 _LOGGER.debug("Thermostat did not report its MAC address: %s", err)
                 data = None
-            if not data or Attribute.MAC_ADDRESS not in data:
+            # With a zone router the answer may have come from the Zone 2 slot,
+            # in which case this zone's data still has no MAC address.
+            if not data or Attribute.MAC_ADDRESS not in self.data:
                 await ready_callback(False)
                 return False
 
@@ -342,7 +368,8 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
     def create_device_name(self, data: dict[str, Any] | None) -> str:
         """Create the name of the thermostat."""
         name = data.get(Attribute.NAME) if data else None
-        return name or "Aprilaire"
+        zone = getattr(self, "zone", 1)
+        return name or ("Aprilaire" if zone == 1 else f"Aprilaire Zone {zone}")
 
     def get_hw_version(self, data: dict[str, Any]) -> str:
         """Get the hardware version."""
@@ -383,6 +410,19 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
                 else f"{firmware_major_revision}.{firmware_minor_revision:02}"
             )
         )
+
+        if getattr(self, "zone", 1) != 1 and getattr(self, "main_unique_id", None) is not None:
+            # The zone shares the thermostat's MAC address; claiming it as a
+            # connection would merge this device into the thermostat's.
+            return DeviceInfo(
+                identifiers={(DOMAIN, self.unique_id)},
+                via_device=(DOMAIN, self.main_unique_id),
+                name=self.create_device_name(data),
+                manufacturer="AprilAire",
+                hw_version=self.get_hw_version(data),
+                model=model,
+                sw_version=sw_version,
+            )
 
         return DeviceInfo(
             identifiers={(DOMAIN, self.unique_id)},
