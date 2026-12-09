@@ -34,6 +34,12 @@ WAIT_TIMEOUT = 30
 SENSOR_POLL_INTERVAL = 60
 HEAT_BLAST_CONFIRM_TIMEOUT = 5
 OUTDOOR_TEMPERATURE_CONFIRM_TIMEOUT = 5
+# The 6003 ignores a CONTROL write (mode, fan, setpoint) sent within about 10 s of a
+# change made through the AprilAire cloud app: it neither applies nor NACKs it. A write
+# is read back and resent while the read-back still shows the value from before it.
+CONTROL_CONFIRM_TIMEOUT = 5
+CONTROL_WRITE_ATTEMPTS = 4
+CONTROL_RETRY_DELAY = 5
 MODEL_6003 = 28
 # The temperature byte carries 0..63 degrees plus a sign bit.
 OUTDOOR_TEMPERATURE_MIN = -63.5
@@ -214,8 +220,53 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
 
     async def async_set_fan_mode(self, fan_mode_value: int) -> None:
         """Update furnace/AC blower fan mode and immediately refresh control + equipment status."""
-        await self.client.update_fan_mode(fan_mode_value)
-        await self.client.read_control()
+        await self.async_write_control(
+            lambda: self.client.update_fan_mode(fan_mode_value),
+            {Attribute.FAN_MODE: fan_mode_value},
+        )
+
+    async def async_write_control(
+        self, send: Callable[[], Awaitable[Any]], wanted: dict[str, float]
+    ) -> None:
+        """Send a CONTROL 1 write, read it back, and resend it while it is ignored.
+
+        A write counts as ignored when every value it changes still reads back
+        as it was before the write. A read-back with any other value (the
+        thermostat clamped or adjusted the request) is accepted as the answer.
+        Values already in place are not checked, and the write is sent once.
+        """
+        before = {key: (self.data or {}).get(key) for key in wanted}
+        if None in before.values():
+            try:
+                current = await self.client.read_control_and_wait(CONTROL_CONFIRM_TIMEOUT)
+                before = {key: current.get(key) for key in wanted}
+            except AprilaireResponseError as err:
+                _LOGGER.debug("Control read before the write failed: %s", err)
+        changing = {
+            key: value for key, value in wanted.items() if not _same_value(before[key], value)
+        }
+        for attempt in range(1, CONTROL_WRITE_ATTEMPTS + 1):
+            await send()
+            if not changing:
+                await self.client.read_control()
+                break
+            try:
+                result = await self.client.read_control_and_wait(CONTROL_CONFIRM_TIMEOUT)
+            except AprilaireResponseError as err:
+                _LOGGER.debug("Control read-back failed: %s", err)
+                break
+            if not all(_same_value(result.get(key), before[key]) for key in changing):
+                break
+            if attempt == CONTROL_WRITE_ATTEMPTS:
+                _LOGGER.warning("The thermostat ignored %s %d times; giving up", changing, attempt)
+                break
+            _LOGGER.debug(
+                "The thermostat ignored %s (attempt %d); resending in %s s",
+                changing,
+                attempt,
+                CONTROL_RETRY_DELAY,
+            )
+            await asyncio.sleep(CONTROL_RETRY_DELAY)
         await self.client.read_thermostat_status()
 
     async def async_set_heat_blast(self, enabled: bool) -> None:
@@ -433,3 +484,11 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
             model=model,
             sw_version=sw_version,
         )
+
+
+def _same_value(current: Any, wanted: float) -> bool:
+    """Whether a read-back value equals a requested one (setpoints are half degrees)."""
+    try:
+        return abs(float(current) - float(wanted)) < 0.01
+    except (TypeError, ValueError):
+        return False

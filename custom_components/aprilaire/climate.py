@@ -270,9 +270,15 @@ class AprilaireClimate(BaseAprilaireEntity, ClimateEntity):
         if cool_setpoint == 0 and heat_setpoint == 0:
             return
 
-        await self.coordinator.client.update_setpoint(cool_setpoint, heat_setpoint)
-        await self.coordinator.client.read_control()
-        await self.coordinator.client.read_thermostat_status()
+        wanted: dict[str, float] = {}
+        if heat_setpoint:
+            wanted[Attribute.HEAT_SETPOINT] = round(heat_setpoint * 2) / 2
+        if cool_setpoint:
+            wanted[Attribute.COOL_SETPOINT] = round(cool_setpoint * 2) / 2
+        await self.coordinator.async_write_control(
+            lambda: self.coordinator.client.update_setpoint(cool_setpoint, heat_setpoint),
+            wanted,
+        )
 
     @override
     async def async_set_humidity(self, humidity: int) -> None:
@@ -300,9 +306,10 @@ class AprilaireClimate(BaseAprilaireEntity, ClimateEntity):
 
         mode_value = list(HVAC_MODE_MAP.keys())[mode_value_index]
 
-        await self.coordinator.client.update_mode(mode_value)
-        await self.coordinator.client.read_control()
-        await self.coordinator.client.read_thermostat_status()
+        await self.coordinator.async_write_control(
+            lambda: self.coordinator.client.update_mode(mode_value),
+            {Attribute.MODE: mode_value},
+        )
 
     @override
     async def async_set_preset_mode(self, preset_mode: str) -> None:
