@@ -153,3 +153,14 @@ Offline: 68 tests pass on Python 3.14.9 with HA 2026.11.1, including a fake-tran
 - **Deployed:** 08:18 UTC, `sensor.py` only (live file matched ccca214's parent before the copy; SHA-256 checked after). Backup: Matrix `/mnt/user/backups/ha-config-backups/2026-12-09/aprilaire-pre-dat-20261209T081803Z.tar`. Config check valid; HA restarted 08:18:43.
 - **Verified 08:19:43:** the Configured zones sensor has only `location` left; local climate heat 22.5 on Zone 1, cloud Zone 1 heat 22.5 and Zone 2 heat 21.5; 33 AprilAire entities, none unavailable.
 - **Rollback:** extract the tar over `/mnt/data/supervisor/homeassistant/custom_components/aprilaire` and restart HA.
+
+## Local 1.5.0: Zone 2 through a second connection (branch feat/zone-2-second-connection)
+
+- **Change:** new option "Zone 2 (second connection)". When on, the entry opens a second `AprilaireClient` after Zone 1 is ready and adds a Zone 2 device (climate, indoor temperature and humidity). `zones.py` binds each connection to the zone its IDENTIFICATION 2 model reports (28 = Zone 1, else Zone 2), holds data until then, and swaps clients when the connections return in the other order. Writes look the client up at call time.
+- **Offline:** 82 tests pass (new `tests/test_zones.py` uses a two-slot fake thermostat: routing, setpoint writes per slot, a forced swapped reconnect, a stale slot 1 making Zone 1 not ready), ruff clean.
+- **Hardware, read-only (11:11 UTC):** with HA holding slot 1, the router run outside HA got slot 2, identified it as model 25 "Basement" and routed it to Zone 2 (heat 21.5, indoor 21.5 °C, humidity 51 %); Zone 1 received nothing.
+- **Deployed 2026-12-09:** live files matched `main` (9398702) before the copy. Backup: Matrix `/mnt/user/backups/ha-config-backups/2026-12-09/aprilaire-pre-zone2-20261209T111140Z.tar`. Restarted 11:12 and (after the entity-creation fix, 1c95a30) 11:17; option turned on 11:13 through the options flow.
+- **Entities:** `climate.basement_aprilaire_thermostat`, `sensor.basement_aprilaire_indoor_temperature_controlling_sensor`, `sensor.basement_aprilaire_indoor_humidity_controlling_sensor` on device "Basement" (via "Whole Home"). The first build created them before the zone's name arrived (no device, generic IDs); fixed in 1c95a30 and the three entries renamed.
+- **Writes (11:19–11:28):** a local Zone 2 setpoint write (21.5 → 21.0 → 21.5) was read back from the thermostat on the Zone 2 connection; the cloud SZ2 entity did not show it within 5 minutes even with forced refreshes. A cloud SZ2 write (21.5 → 21.0 → 21.5) reached the local Zone 2 entity in about 10 s both times. Zone 1 stayed at 22.5 throughout.
+- **Log:** only the known connect-time NACKs (IDENTIFICATION 5, CONTROL 3).
+- **Rollback:** turn the option off (closes the second connection), or extract the backup tar over `/mnt/data/supervisor/homeassistant/custom_components/aprilaire` and restart HA.
