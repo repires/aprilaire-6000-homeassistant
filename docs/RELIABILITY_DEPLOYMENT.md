@@ -146,3 +146,10 @@ Offline: 68 tests pass on Python 3.14.9 with HA 2026.11.1, including a fake-tran
 - **Fix:** the coordinator notes when `client.auto_reconnecting` is set and the link is down, and entities stay available for up to `PLANNED_RECONNECT_GRACE` (60 s). Unplanned drops and stops are still `unavailable` immediately; after 60 s without a connection the entities go `unavailable`.
 - **Deployed:** 07:34 UTC, `coordinator.py` and `entity.py` only. Backup: Matrix `/mnt/user/backups/ha-config-backups/2026-12-09/aprilaire-pre-reconnect-*.tar`. HA restarted; entry loaded on Zone 1 (local setpoint 22.5 = cloud Zone 1). 75 tests pass.
 - **Rollback:** extract the tar over `/mnt/data/supervisor/homeassistant/custom_components/aprilaire` and restart HA.
+
+## 2026-12-09: drop wrong DAT attributes (branch fix/drop-wrong-dat-attributes, ccca214)
+
+- **Problem:** pyaprilaire 0.10.1 decodes SETUP 10 bytes 8 and 10 as the DAT limits; the 6003 keeps them as setting indexes in bytes 7 and 8. Live before the deploy: `dat_low_limit_c 7.0`, `dat_high_limit_c 47.5` for a 4 °C / 65 °C setup.
+- **Deployed:** 08:18 UTC, `sensor.py` only (live file matched ccca214's parent before the copy; SHA-256 checked after). Backup: Matrix `/mnt/user/backups/ha-config-backups/2026-12-09/aprilaire-pre-dat-20261209T081803Z.tar`. Config check valid; HA restarted 08:18:43.
+- **Verified 08:19:43:** the Configured zones sensor has only `location` left; local climate heat 22.5 on Zone 1, cloud Zone 1 heat 22.5 and Zone 2 heat 21.5; 33 AprilAire entities, none unavailable.
+- **Rollback:** extract the tar over `/mnt/data/supervisor/homeassistant/custom_components/aprilaire` and restart HA.
