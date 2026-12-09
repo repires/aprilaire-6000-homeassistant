@@ -1,0 +1,16 @@
+set_outdoor_temperature:
+  fields:
+    temperature:
+      required: true
+      example: -5.5
+      selector:
+        number:
+          min: -63.5
+          max: 63.5
+          step: 0.5
+          unit_of_measurement: "°C"
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: aprilaire

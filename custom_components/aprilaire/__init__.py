@@ -3,10 +3,16 @@
 from homeassistant.const import CONF_HOST, CONF_PORT, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import format_mac
+from homeassistant.helpers.typing import ConfigType
 from pyaprilaire.const import Attribute
 
+from .const import DOMAIN
 from .coordinator import AprilaireConfigEntry, AprilaireCoordinator
+from .services import async_setup_services
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 PLATFORMS: list[Platform] = [
     Platform.CLIMATE,
@@ -42,6 +48,12 @@ def mac_matches_entry(reported_mac: str, unique_id: str | None) -> bool:
     return unique_id is not None and normalize_mac(format_mac(reported_mac)) == normalize_mac(
         unique_id
     )
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the integration's actions."""
+    async_setup_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: AprilaireConfigEntry) -> bool:

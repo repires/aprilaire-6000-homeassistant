@@ -140,5 +140,21 @@
         "name": "Heat Blast"
       }
     }
+  },
+  "services": {
+    "set_outdoor_temperature": {
+      "name": "Set outdoor temperature",
+      "description": "Sends an outdoor temperature to the thermostat. Needs the installer setting \"Outdoor Temperature Sensor\" set to Automation. The thermostat drops the value after several minutes and reports an outdoor temperature fault, so send it regularly.",
+      "fields": {
+        "temperature": {
+          "name": "Temperature",
+          "description": "Outdoor temperature in °C, rounded to 0.5 °C."
+        },
+        "config_entry_id": {
+          "name": "Thermostat",
+          "description": "The thermostat to send it to. Leave empty to send it to every Aprilaire thermostat."
+        }
+      }
+    }
   }
 }
