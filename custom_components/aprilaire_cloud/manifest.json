@@ -5,10 +5,10 @@
     "@billda"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/repires/aprilaire-6000-homeassistant",
+  "documentation": "https://github.com/billda/ha-aprilaire-cloud",
   "integration_type": "hub",
   "iot_class": "cloud_push",
-  "issue_tracker": "https://github.com/repires/aprilaire-6000-homeassistant/issues",
+  "issue_tracker": "https://github.com/billda/ha-aprilaire-cloud/issues",
   "loggers": [
     "custom_components.aprilaire_cloud",
     "pycognito"
@@ -16,5 +16,5 @@
   "requirements": [
     "pycognito==2024.5.1"
   ],
-  "version": "0.4.2"
+  "version": "0.4.1.1"
 }

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from math import floor, isclose
+from math import ceil, floor, isclose
 from typing import Any
 
 from ..models import DeviceRecord
@@ -72,14 +72,23 @@ _CONFIRMED_8920W_HOLDS = ("none", "temporary", "permanent", "vacation")
 _CONFIRMED_8920W_MODELS = frozenset({"8920W", "8920W_GS"})
 _CONFIRMED_6003_MODELS = frozenset({"6003", "6003_GS"})
 _CONFIRMED_THERMOSTAT_MODELS = _CONFIRMED_8920W_MODELS | _CONFIRMED_6003_MODELS
+# Exact models whose readings are reporter-tested as native Celsius (issue 18)
+# but whose write contracts are not confirmed. They gain typed telemetry only.
+_NATIVE_CELSIUS_READ_ONLY_MODELS = frozenset({"S86WMUPR"})
+_NATIVE_CELSIUS_MODELS = _CONFIRMED_THERMOSTAT_MODELS | _NATIVE_CELSIUS_READ_ONLY_MODELS
 _CONFIRMED_8920W_NATIVE_TEMPERATURE_UNIT = "C"
 _CONFIRMED_8920W_DISPLAY_TEMPERATURE_UNIT = "F"
 _CONFIRMED_8920W_HEAT_RANGE_F = (40, 90)
 _CONFIRMED_8920W_COOL_RANGE_F = (50, 93)
 _CONFIRMED_8920W_DEADBAND_F = 3
 _CONFIRMED_8920W_STEP_C = 5 / 9
-# Smallest 0.5°C step that keeps the 3°F deadband (1.5°C is only 2.7°F).
-_HALF_DEGREE_DEADBAND_C = 2.0
+# A Celsius-display thermostat uses a 0.5°C grid. The Fahrenheit limits snap
+# inward to that grid: heat 4.5 to 32.0°C and cool 10.0 to 33.5°C.
+_CELSIUS_DISPLAY_STEP_C = 0.5
+# A Celsius display keeps heat and cool 1.5°C apart, which is 3°F rounded down
+# to the 0.5°C grid. On a 6003 a 1.5°C pair was stored and a 1.0°C pair was
+# silently ignored (issue 9).
+_CELSIUS_DISPLAY_DEADBAND_C = 1.5
 _TEMPERATURE_WIRE_DECIMALS = 2
 _TEMPERATURE_CONFIRM_ABS_TOLERANCE_C = 0.011
 _TEMPERATURE_WIRE_RANGE_TOLERANCE_F = 0.02
@@ -218,7 +227,8 @@ def _zone_dynamic_sensor_keys(
     if "outdoorHumidity" in status:
         keys.append(f"{prefix}_outdoor_humidity")
     if any(
-        key in status for key in ("equipmentStatus", "heatingStatus", "coolingStatus", "isFanOn")
+        key in status
+        for key in ("equipmentStatus", "heatingStatus", "coolingStatus", "isFanOn")
     ):
         keys.append(f"{prefix}_equipment_status")
     if "hvacServiceRemaining" in status or "hvacService" in status:
@@ -252,8 +262,16 @@ def _attached_humidifier_entity_keys(
     status = record.status_payloads.get("iaq_humidifier", {})
     panel = status.get("waterPanelService")
     panel = panel if isinstance(panel, dict) else {}
-    sensors = ["attached_humidifier_water_panel_remaining"] if "remaining" in panel else []
-    binary = ["attached_humidifier_water_panel_service"] if "needsService" in panel else []
+    sensors = (
+        ["attached_humidifier_water_panel_remaining"]
+        if "remaining" in panel
+        else []
+    )
+    binary = (
+        ["attached_humidifier_water_panel_service"]
+        if "needsService" in panel
+        else []
+    )
     return sensors, binary
 
 
@@ -376,7 +394,9 @@ def _authoritative_zone_settings(record: DeviceRecord, zone: str) -> dict[str, A
 
 def _effective_zone_settings(record: DeviceRecord, zone: str) -> dict[str, Any]:
     """Return the latest confirmed or locally pending settings for a zone."""
-    settings = record.effective_device_settings.get(thermostat_status_key_for_zone(zone))
+    settings = record.effective_device_settings.get(
+        thermostat_status_key_for_zone(zone)
+    )
     return settings if isinstance(settings, dict) else {}
 
 
@@ -384,18 +404,16 @@ def _has_confirmed_setpoint_contract(
     record: DeviceRecord,
     zones: tuple[str, ...],
 ) -> bool:
-    """Return whether the exposed zones have a valid numeric heat/cool setpoint contract."""
-    model = _thermostat_model(record)
-    if model not in _CONFIRMED_THERMOSTAT_MODELS or not zones:
-        return False
-    if model in _CONFIRMED_8920W_MODELS and (
-        _display_temperature_unit(record) != "F" or zones != ("PZ1",)
-    ):
+    """Return whether every exposed zone has a confirmed setpoint contract."""
+    if _setpoint_grid_unit(record, zones) is None:
         return False
     for zone in zones:
         settings = _authoritative_zone_settings(record, zone)
+        _, _, status = _zone_mapping(record, zone)
         if (
-            "heat" not in settings
+            _native_temperature_unit(record, settings, status)
+            != _CONFIRMED_8920W_NATIVE_TEMPERATURE_UNIT
+            or "heat" not in settings
             or "cool" not in settings
             or coerce_float(settings["heat"]) is None
             or coerce_float(settings["cool"]) is None
@@ -406,7 +424,9 @@ def _has_confirmed_setpoint_contract(
 
 def _numeric_from(primary: dict[str, Any], fallback: dict[str, Any], *keys: str) -> float | None:
     """Return a numeric first-present value from two payloads."""
-    return coerce_float(first_value(first_present(primary, *keys), first_present(fallback, *keys)))
+    return coerce_float(
+        first_value(first_present(primary, *keys), first_present(fallback, *keys))
+    )
 
 
 def _normalized_status(value: Any) -> str | None:
@@ -425,42 +445,99 @@ def _native_temperature_unit(
     settings: dict[str, Any],
     status: dict[str, Any],
 ) -> str | None:
-    """Return a native payload unit, defaulting to Celsius for AprilAire cloud thermostats."""
-    if _thermostat_model(record) in _CONFIRMED_THERMOSTAT_MODELS:
+    """Return a native payload unit, never a display-preference fallback."""
+    if _thermostat_model(record) in _NATIVE_CELSIUS_MODELS:
         return _CONFIRMED_8920W_NATIVE_TEMPERATURE_UNIT
     return explicit_temperature_unit(settings, status)
 
 
-def _display_temperature_unit(record: DeviceRecord) -> str | None:
-    """Return only the thermostat's explicit display preference."""
-    if explicit := explicit_temperature_unit(record.device_setup):
-        return explicit
-    scales = []
-    for key, settings in record.device_settings.items():
-        if key not in THERMOSTAT_ZONE_SETTINGS_KEYS.values() or not isinstance(settings, dict):
-            continue
-        value = settings.get("scale")
-        if not isinstance(value, str) or value not in {"F", "C"}:
-            return None
-        scales.append(value)
-    return scales[0] if scales and len(set(scales)) == 1 else None
+def _zone_display_scale(record: DeviceRecord, zone: str) -> str | None:
+    """Return an explicit C/F ``scale`` from authoritative zone settings."""
+    scale = _authoritative_zone_settings(record, zone).get("scale")
+    if not isinstance(scale, str):
+        return None
+    unit = scale.strip().upper()
+    return unit if unit in {"C", "F"} else None
 
 
-def _deadband_satisfied(heat: float, cool: float) -> bool:
-    """Return whether a native-C pair keeps the 3°F deadband."""
-    return (cool - heat) * 9 / 5 >= _CONFIRMED_8920W_DEADBAND_F - 0.02
+def _display_temperature_unit(
+    record: DeviceRecord,
+    zones: tuple[str, ...] = (),
+) -> str | None:
+    """Return only the thermostat's explicit display preference.
+
+    Device setup wins when it reports a unit. Some 8920W_GS devices omit it
+    there and instead report ``scale`` ("F"/"C") in ``thermostatPZn``
+    settings; accept that only when every zone agrees.
+    """
+    unit = explicit_temperature_unit(record.device_setup)
+    if unit is not None or not zones:
+        return unit
+    scales = {_zone_display_scale(record, zone) for zone in zones}
+    if len(scales) == 1:
+        return scales.pop()
+    return None
 
 
-def _same_grid_value(requested: float, current: float, whole_fahrenheit: bool) -> bool:
-    """Compare a request with the current value on the model's setpoint grid.
+def _setpoint_grid_unit(record: DeviceRecord, zones: tuple[str, ...]) -> str | None:
+    """Return the display unit that fixes the confirmed setpoint grid.
 
-    The 8920W stores Celsius truncated to two decimals (75°F reads back as
-    23.88 although 23.89 was written), so values are compared on the
-    whole-Fahrenheit grid rather than as raw Celsius.
+    The thermostat keeps setpoints on its display grid: whole °F for a
+    Fahrenheit display and 0.5°C for a Celsius display. The grid therefore
+    follows the explicit display preference, never the model. The 8920W
+    contract is confirmed only for one zone with a Fahrenheit display; the
+    6003 contract is confirmed per zone for either explicit display unit.
+    Without an explicit unit the grid is unknown and writes stay disabled.
+    """
+    model = _thermostat_model(record)
+    unit = _display_temperature_unit(record, zones)
+    if model in _CONFIRMED_8920W_MODELS:
+        if len(zones) == 1 and unit == _CONFIRMED_8920W_DISPLAY_TEMPERATURE_UNIT:
+            return unit
+        return None
+    if model in _CONFIRMED_6003_MODELS and zones:
+        return unit
+    return None
+
+
+def _celsius_grid(value: float) -> float:
+    """Return the nearest 0.5°C thermostat grid value."""
+    return floor(value / _CELSIUS_DISPLAY_STEP_C + 0.5) * _CELSIUS_DISPLAY_STEP_C
+
+
+def _celsius_grid_limits(limits: tuple[int, int]) -> tuple[float, float]:
+    """Snap a captured Fahrenheit range inward to the 0.5°C grid."""
+    step = _CELSIUS_DISPLAY_STEP_C
+    return (
+        ceil(_fahrenheit_to_celsius(limits[0]) / step) * step,
+        floor(_fahrenheit_to_celsius(limits[1]) / step) * step,
+    )
+
+
+def _deadband_satisfied(heat: float, cool: float, *, whole_fahrenheit: bool) -> bool:
+    """Return whether a native-C pair keeps the thermostat's deadband.
+
+    Whole-Fahrenheit pairs are compared on that grid because the thermostat
+    stores them as truncated two-decimal Celsius. Other pairs are compared as
+    raw Celsius against the 1.5°C Celsius-display deadband. That raw test also
+    separates whole-Fahrenheit pairs correctly: 3°F apart is 1.66°C and 2°F
+    apart is 1.11°C.
+    """
+    if whole_fahrenheit:
+        return _fahrenheit_grid(cool) - _fahrenheit_grid(heat) >= _CONFIRMED_8920W_DEADBAND_F
+    return cool - heat >= _CELSIUS_DISPLAY_DEADBAND_C - _TEMPERATURE_CONFIRM_ABS_TOLERANCE_C
+
+
+def _same_grid_value(requested: float, current: float, *, whole_fahrenheit: bool) -> bool:
+    """Compare a request with the current value on the display grid.
+
+    A Fahrenheit-display thermostat stores Celsius truncated to two decimals
+    (75°F reads back as 23.88 although 23.89 was written), so values are
+    compared on the whole-Fahrenheit grid rather than as raw Celsius.
     """
     if whole_fahrenheit:
         return _fahrenheit_grid(requested) == _fahrenheit_grid(current)
-    return round(requested * 2) == round(current * 2)
+    return _celsius_grid(requested) == _celsius_grid(current)
 
 
 def _fahrenheit_to_celsius(value: float) -> float:
@@ -524,7 +601,11 @@ def _explicit_equipment_installation(
     status_key: str,
 ) -> bool | None:
     """Return explicit IAQ installation state from setup/settings/status."""
-    values = [record.device_setup.get(key) for key in payload_keys if key in record.device_setup]
+    values = [
+        record.device_setup.get(key)
+        for key in payload_keys
+        if key in record.device_setup
+    ]
     values.extend(
         record.effective_device_settings.get(key)
         for key in payload_keys
@@ -571,15 +652,11 @@ class ThermostatProfile:
     def has_required_status(self, record: DeviceRecord) -> bool:
         """Return whether all explicit zones and installed equipment have status."""
         zones = thermostat_zone_keys_for_record(record, include_hierarchy=True)
-        return (
-            bool(zones)
-            and all(
-                thermostat_status_key_for_zone(zone) in record.status_payloads for zone in zones
-            )
-            and all(
-                status_key in record.status_payloads
-                for status_key, _ in self._installed_iaq_status_requests(record)
-            )
+        return bool(zones) and all(
+            thermostat_status_key_for_zone(zone) in record.status_payloads for zone in zones
+        ) and all(
+            status_key in record.status_payloads
+            for status_key, _ in self._installed_iaq_status_requests(record)
         )
 
     def normalize(self, record: DeviceRecord) -> NormalizedThermostatState:
@@ -612,7 +689,9 @@ class ThermostatProfile:
             )
         current_humidity = select_sensor_reading(status.get("humSensors"))
         if current_humidity is None:
-            current_humidity = _numeric_from(status, settings, "currentHumidity", "CurrentHumidity")
+            current_humidity = _numeric_from(
+                status, settings, "currentHumidity", "CurrentHumidity"
+            )
         service = first_nested(
             status,
             ("hvacService", "remaining"),
@@ -650,8 +729,12 @@ class ThermostatProfile:
             ),
             current_temperature=current_temperature,
             current_humidity=current_humidity,
-            heat_setpoint=_numeric_from(settings, status, "heatSetpoint", "HeatSetpoint", "heat"),
-            cool_setpoint=_numeric_from(settings, status, "coolSetpoint", "CoolSetpoint", "cool"),
+            heat_setpoint=_numeric_from(
+                settings, status, "heatSetpoint", "HeatSetpoint", "heat"
+            ),
+            cool_setpoint=_numeric_from(
+                settings, status, "coolSetpoint", "CoolSetpoint", "cool"
+            ),
             equipment_status=equipment_status,
             heating_status=heating_status,
             cooling_status=cooling_status,
@@ -672,7 +755,9 @@ class ThermostatProfile:
             outdoor_temperature=_numeric_from(
                 status, settings, "outdoorTemperature", "OutdoorTemperature"
             ),
-            outdoor_humidity=_numeric_from(status, settings, "outdoorHumidity", "OutdoorHumidity"),
+            outdoor_humidity=_numeric_from(
+                status, settings, "outdoorHumidity", "OutdoorHumidity"
+            ),
         )
 
     def capabilities(self, record: DeviceRecord) -> DeviceCapabilities:
@@ -702,7 +787,9 @@ class ThermostatProfile:
             CommandType.ATTACHED_HUMIDIFIER_TARGET,
         )
         commands = {
-            command_type: self._command_capability(record, command_type, zones, attached)
+            command_type: self._command_capability(
+                record, command_type, zones, attached
+            )
             for command_type in command_types
         }
         optional_equipment = tuple(
@@ -730,7 +817,9 @@ class ThermostatProfile:
         attached: NormalizedAttachedHumidifierState | None,
     ) -> CommandCapability:
         """Build one access- and evidence-aware command capability."""
-        access_reason = None if record.hierarchy.access == "manage" else "account_access_read_only"
+        access_reason = (
+            None if record.hierarchy.access == "manage" else "account_access_read_only"
+        )
         model_confirmed = _thermostat_model(record) in _CONFIRMED_THERMOSTAT_MODELS
         available = False
         reason = "command_contract_unavailable"
@@ -739,6 +828,7 @@ class ThermostatProfile:
         maximum: float | None = None
         step: float | None = None
         unit: str | None = None
+        display_unit: str | None = None
         evidence = EvidenceLevel.LIVE_CONFIRMED
         if command_type is CommandType.THERMOSTAT_MODE:
             available = model_confirmed and any(
@@ -754,7 +844,10 @@ class ThermostatProfile:
             allowed = _CONFIRMED_8920W_FANS if available else ()
         elif command_type is CommandType.THERMOSTAT_HOLD:
             available = model_confirmed and any(
-                any(key in _zone_mapping(record, zone)[1] for key in ("holdType", "HoldType"))
+                any(
+                    key in _zone_mapping(record, zone)[1]
+                    for key in ("holdType", "HoldType")
+                )
                 for zone in zones
             )
             allowed = _CONFIRMED_8920W_HOLDS if available else ()
@@ -762,14 +855,16 @@ class ThermostatProfile:
             available = _has_confirmed_setpoint_contract(record, zones)
             reason = "temperature_patch_contract_unconfirmed"
             evidence = EvidenceLevel.CAPTURED
-            if available:
+            display_unit = _display_temperature_unit(record, zones)
+            if available and display_unit == "C":
+                minimum = _celsius_grid_limits(_CONFIRMED_8920W_HEAT_RANGE_F)[0]
+                maximum = _celsius_grid_limits(_CONFIRMED_8920W_COOL_RANGE_F)[1]
+                step = _CELSIUS_DISPLAY_STEP_C
+                unit = _CONFIRMED_8920W_NATIVE_TEMPERATURE_UNIT
+            elif available:
                 minimum = _fahrenheit_to_celsius(_CONFIRMED_8920W_HEAT_RANGE_F[0])
                 maximum = _fahrenheit_to_celsius(_CONFIRMED_8920W_COOL_RANGE_F[1])
-                step = (
-                    0.5
-                    if _thermostat_model(record) in _CONFIRMED_6003_MODELS
-                    else _CONFIRMED_8920W_STEP_C
-                )
+                step = _CONFIRMED_8920W_STEP_C
                 unit = _CONFIRMED_8920W_NATIVE_TEMPERATURE_UNIT
         elif command_type is CommandType.ATTACHED_HUMIDIFIER_POWER:
             settings = record.effective_device_settings.get("humidifier")
@@ -786,6 +881,9 @@ class ThermostatProfile:
                 and "humiditySetpoint" in settings
             )
             # Issue 8 live-confirmed that the cloud rejects values above 50.
+            # The 10% minimum is the official app's own limit from the same
+            # report; cloud behavior below it is untested, so it is not sent.
+            minimum = 10
             maximum = 50
             unit = "%RH"
         return CommandCapability(
@@ -797,6 +895,7 @@ class ThermostatProfile:
             maximum=maximum,
             step=step,
             unit=unit,
+            display_unit=display_unit,
             allowed_values=allowed,
         )
 
@@ -830,7 +929,9 @@ class ThermostatProfile:
             ),
         ):
             zone_payload = self._encode_zone_command(record, command, capability)
-            payload = {thermostat_status_key_for_zone(command.zone): zone_payload}
+            payload = {
+                thermostat_status_key_for_zone(command.zone): zone_payload
+            }
             if isinstance(command, SetThermostatSetpoints):
                 encoded_command = SetThermostatSetpoints(
                     zone=command.zone,
@@ -844,7 +945,10 @@ class ThermostatProfile:
     def _encode_zone_command(
         self,
         record: DeviceRecord,
-        command: SetThermostatMode | SetThermostatSetpoints | SetThermostatFan | SetThermostatHold,
+        command: SetThermostatMode
+        | SetThermostatSetpoints
+        | SetThermostatFan
+        | SetThermostatHold,
         capability: CommandCapability,
     ) -> dict[str, Any]:
         """Encode one validated zone command in the observed key style."""
@@ -852,12 +956,8 @@ class ThermostatProfile:
             raise CommandNotSupportedError("unknown thermostat zone")
         _, settings, _ = _zone_mapping(record, command.zone)
         if isinstance(command, SetThermostatMode):
-            if command.mode == "auto":
-                heat, cool = coerce_float(settings.get("heat")), coerce_float(settings.get("cool"))
-                if heat is None or cool is None:
-                    raise CommandNotSupportedError("auto mode requires confirmed setpoints")
-                if (cool - heat) * 9 / 5 < _CONFIRMED_8920W_DEADBAND_F - 0.02:
-                    raise CommandValidationError("auto mode requires a valid heat/cool deadband")
+            if command.mode == "auto" and _thermostat_model(record) in _CONFIRMED_6003_MODELS:
+                self._require_auto_ready_pair(settings)
             return self._encode_enum_setting(
                 settings,
                 value=command.mode,
@@ -887,7 +987,10 @@ class ThermostatProfile:
         record: DeviceRecord,
         command: SetThermostatSetpoints,
     ) -> dict[str, Any]:
-        """Encode one safe atomic heat/cool pair for the captured 8920W contract."""
+        """Encode one safe atomic heat/cool pair on the confirmed display grid."""
+        grid_unit = _setpoint_grid_unit(record, thermostat_zone_keys_for_record(record))
+        if grid_unit is None:
+            raise CommandNotSupportedError("temperature_patch_contract_unconfirmed")
         settings = _effective_zone_settings(record, command.zone)
         current_heat = coerce_float(settings.get("heat"))
         current_cool = coerce_float(settings.get("cool"))
@@ -903,7 +1006,7 @@ class ThermostatProfile:
                 command.heat,
                 limits=_CONFIRMED_8920W_HEAT_RANGE_F,
                 label="heat",
-                whole_fahrenheit=_thermostat_model(record) in _CONFIRMED_8920W_MODELS,
+                grid_unit=grid_unit,
             )
         )
         cool = (
@@ -913,7 +1016,7 @@ class ThermostatProfile:
                 command.cool,
                 limits=_CONFIRMED_8920W_COOL_RANGE_F,
                 label="cool",
-                whole_fahrenheit=_thermostat_model(record) in _CONFIRMED_8920W_MODELS,
+                grid_unit=grid_unit,
             )
         )
         ThermostatProfile._validate_setpoint_range(
@@ -926,16 +1029,26 @@ class ThermostatProfile:
             limits=_CONFIRMED_8920W_COOL_RANGE_F,
             label="cool",
         )
-        whole_fahrenheit = _thermostat_model(record) in _CONFIRMED_8920W_MODELS
-        if (
-            whole_fahrenheit
+        # The 8920W rejects a narrow pair in every captured mode. A 6003 keeps
+        # the inactive setpoint as-is in heat or cool mode, so its deadband
+        # applies only while the zone is in auto.
+        deadband_applies = (
+            _thermostat_model(record) in _CONFIRMED_8920W_MODELS
             or _normalize_enum(first_present(settings, "mode", "ModeId"), _MODE_BY_ID) == "auto"
-        ) and not _deadband_satisfied(heat, cool):
+        )
+        whole_fahrenheit = grid_unit == "F"
+        if deadband_applies and not _deadband_satisfied(
+            heat, cool, whole_fahrenheit=whole_fahrenheit
+        ):
             heat, cool = ThermostatProfile._keep_deadband(
                 heat,
                 cool,
-                heat_changed=not _same_grid_value(heat, current_heat, whole_fahrenheit),
-                cool_changed=not _same_grid_value(cool, current_cool, whole_fahrenheit),
+                heat_changed=not _same_grid_value(
+                    heat, current_heat, whole_fahrenheit=whole_fahrenheit
+                ),
+                cool_changed=not _same_grid_value(
+                    cool, current_cool, whole_fahrenheit=whole_fahrenheit
+                ),
                 whole_fahrenheit=whole_fahrenheit,
             )
         return {"heat": heat, "cool": cool}
@@ -957,9 +1070,10 @@ class ThermostatProfile:
         deadband, or that would push the other side past its range, is
         rejected instead.
         """
+        gap = "3°F" if whole_fahrenheit else "1.5°C"
         if heat_changed == cool_changed:
             raise CommandValidationError(
-                "heat and cool setpoints must be separated by at least 3°F"
+                f"heat and cool setpoints must be separated by at least {gap}"
             )
         if whole_fahrenheit:
             if heat_changed:
@@ -970,12 +1084,10 @@ class ThermostatProfile:
                 heat = _wire_celsius_from_fahrenheit(
                     _fahrenheit_grid(cool) - _CONFIRMED_8920W_DEADBAND_F
                 )
+        elif heat_changed:
+            cool = heat + _CELSIUS_DISPLAY_DEADBAND_C
         else:
-            gap = _HALF_DEGREE_DEADBAND_C
-            if heat_changed:
-                cool = heat + gap
-            else:
-                heat = cool - gap
+            heat = cool - _CELSIUS_DISPLAY_DEADBAND_C
         try:
             ThermostatProfile._validate_setpoint_range(
                 heat, limits=_CONFIRMED_8920W_HEAT_RANGE_F, label="heat"
@@ -985,9 +1097,20 @@ class ThermostatProfile:
             )
         except CommandValidationError as err:
             raise CommandValidationError(
-                f"keeping the 3°F deadband would move the other setpoint out of range: {err}"
+                f"keeping the {gap} deadband would move the other setpoint out of range: {err}"
             ) from err
         return heat, cool
+
+    @staticmethod
+    def _require_auto_ready_pair(settings: dict[str, Any]) -> None:
+        """Refuse a 6003 auto request while its stored pair is missing or crossed."""
+        heat = coerce_float(settings.get("heat"))
+        cool = coerce_float(settings.get("cool"))
+        if heat is None or cool is None:
+            raise CommandNotSupportedError("auto mode requires confirmed setpoints")
+        # Raw Celsius comparison holds on either grid and needs no display unit.
+        if not _deadband_satisfied(heat, cool, whole_fahrenheit=False):
+            raise CommandValidationError("auto mode requires a valid heat/cool deadband")
 
     @staticmethod
     def _requested_setpoint(
@@ -995,20 +1118,17 @@ class ThermostatProfile:
         *,
         limits: tuple[int, int],
         label: str,
-        whole_fahrenheit: bool = False,
+        grid_unit: str,
     ) -> float:
-        """Resolve a native-C request on the confirmed model's grid."""
+        """Resolve one native-C request to the thermostat's display grid."""
         number = coerce_float(value)
         if number is None:
             raise CommandValidationError(f"{label} setpoint must be finite")
         ThermostatProfile._validate_setpoint_range(number, limits=limits, label=label)
-        resolved = (
-            _wire_celsius_from_fahrenheit(_fahrenheit_grid(number))
-            if whole_fahrenheit
-            else round(number * 2) / 2
-        )
-        ThermostatProfile._validate_setpoint_range(resolved, limits=limits, label=label)
-        return resolved
+        if grid_unit == "F":
+            return _wire_celsius_from_fahrenheit(_fahrenheit_grid(number))
+        minimum, maximum = _celsius_grid_limits(limits)
+        return min(max(_celsius_grid(number), minimum), maximum)
 
     @staticmethod
     def _validate_setpoint_range(
@@ -1055,7 +1175,9 @@ class ThermostatProfile:
         confirmed = False
         if isinstance(command, SetAttachedHumidifierPower):
             state = normalized.attached_humidifier
-            confirmed = state is not None and state.mode == ("on" if command.enabled else "off")
+            confirmed = state is not None and state.mode == (
+                "on" if command.enabled else "off"
+            )
         elif isinstance(command, SetAttachedHumidifierTarget):
             state = normalized.attached_humidifier
             confirmed = state is not None and state.target_humidity == command.humidity
@@ -1100,7 +1222,11 @@ class ThermostatProfile:
     def mismatch_is_rejection(
         self, command: DeviceCommand, *, record: DeviceRecord | None = None
     ) -> bool:
-        """Keep mismatches inconclusive while the thermostat processes the command."""
+        """Use the captured settings echo only for the 8920W setpoint contract.
+
+        A 6003 can echo an accepted change a few seconds late, so its
+        mismatches stay inconclusive rather than rejecting the write.
+        """
         return isinstance(command, SetThermostatSetpoints) and not (
             record is not None and _thermostat_model(record) in _CONFIRMED_6003_MODELS
         )
@@ -1112,11 +1238,7 @@ class ThermostatProfile:
         """Return endpoints only for explicitly installed equipment."""
         return tuple(
             (status_key, endpoint)
-            for _, (
-                status_key,
-                endpoint,
-                payload_keys,
-            ) in THERMOSTAT_IAQ_EQUIPMENT.items()
+            for _, (status_key, endpoint, payload_keys) in THERMOSTAT_IAQ_EQUIPMENT.items()
             if _explicit_equipment_installation(record, payload_keys, status_key) is True
         )
 
@@ -1174,10 +1296,16 @@ class ThermostatProfile:
             current_humidity = next(iter(zones.values())).current_humidity
         return NormalizedAttachedHumidifierState(
             installed=True,
-            mode=(normalize_string(settings.get("mode")) if "mode" in settings else None),
+            mode=(
+                normalize_string(settings.get("mode"))
+                if "mode" in settings
+                else None
+            ),
             current_humidity=current_humidity,
             target_humidity=coerce_int(settings.get("humiditySetpoint")),
-            equipment_status=_normalized_status(first_present(status, "equipmentStatus")),
+            equipment_status=_normalized_status(
+                first_present(status, "equipmentStatus")
+            ),
             water_panel_remaining=coerce_int(panel.get("remaining")),
             water_panel_needs_service=coerce_bool(panel.get("needsService")),
         )

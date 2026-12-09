@@ -25,7 +25,7 @@ from .vendor import AprilaireCloudApiError, AprilaireCloudRateLimitError
 
 
 async def async_setup_entry(hass, entry: AprilaireCloudConfigEntry, async_add_entities) -> None:
-    """Set up honest on/off-only control entities and Zone 2 temperature range lock."""
+    """Set up honest on/off-only control entities and the 6003 zone range locks."""
     coordinator = entry.runtime_data.coordinator
 
     def _descriptors_for_device(device_id: str, device):
@@ -47,7 +47,7 @@ async def async_setup_entry(hass, entry: AprilaireCloudConfigEntry, async_add_en
                 if f"thermostat_{zone.lower()}" in desc.climate_keys:
                     yield DynamicEntityDescriptor(
                         unique_id=f"{device_id}_{zone.lower()}_temp_lock",
-                        factory=AprilaireZone2TempLockSwitch,
+                        factory=AprilaireZoneTempLockSwitch,
                         args=(coordinator, device_id, zone),
                     )
 
@@ -58,8 +58,8 @@ async def async_setup_entry(hass, entry: AprilaireCloudConfigEntry, async_add_en
     )
 
 
-class AprilaireZone2TempLockSwitch(AprilaireCloudEntity, SwitchEntity, RestoreEntity):
-    """Switch to enforce 18.0°C - 23.0°C temperature bounds on Zone 2 (SZ2 / Basement)."""
+class AprilaireZoneTempLockSwitch(AprilaireCloudEntity, SwitchEntity, RestoreEntity):
+    """Opt-in switch that keeps a 6003 secondary zone inside the configured range."""
 
     _attr_icon = "mdi:thermometer-lock"
 

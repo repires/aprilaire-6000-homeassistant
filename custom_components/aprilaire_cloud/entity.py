@@ -16,6 +16,7 @@ from .data import AprilaireCloudConfigEntry
 from .models import DeviceRecord
 from .profiles import (
     AprilaireCommandError,
+    CommandValidationError,
     DeviceProfile,
     get_profile,
     normalize_device,
@@ -39,6 +40,15 @@ def raise_ha_write_error(err: Exception) -> None:
             translation_domain=DOMAIN,
             translation_key="rate_limited",
             translation_placeholders={"seconds": str(round(err.retry_after or 0))},
+        ) from err
+
+    if isinstance(err, CommandValidationError):
+        # Validation messages are written by this integration and carry no
+        # device data, so the user can be told why the request was refused.
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="request_refused",
+            translation_placeholders={"reason": str(err)},
         ) from err
 
     if isinstance(err, (AprilaireCloudApiError, AprilaireCommandError)):
@@ -150,7 +160,19 @@ class AprilaireCloudEntity(CoordinatorEntity[AprilaireCloudDataUpdateCoordinator
         if model := status.get("model"):
             name_parts.append(model)
 
+        # Built in one call: item assignment on DeviceInfo stops working in
+        # Home Assistant 2027.12. hw_version is omitted, not None, when unknown.
         hardware = status.get("hardwareRev")
+        if hardware:
+            return DeviceInfo(
+                identifiers={(DOMAIN, device.device_id)},
+                manufacturer=MANUFACTURER,
+                name=" ".join(name_parts),
+                suggested_area=device.hierarchy.room_name,
+                model=status.get("model"),
+                sw_version=status.get("firmwareRev"),
+                hw_version=str(hardware),
+            )
         return DeviceInfo(
             identifiers={(DOMAIN, device.device_id)},
             manufacturer=MANUFACTURER,
@@ -158,7 +180,6 @@ class AprilaireCloudEntity(CoordinatorEntity[AprilaireCloudDataUpdateCoordinator
             suggested_area=device.hierarchy.room_name,
             model=status.get("model"),
             sw_version=status.get("firmwareRev"),
-            hw_version=str(hardware) if hardware else None,
         )
 
     @property

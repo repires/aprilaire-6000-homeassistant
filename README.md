@@ -7,7 +7,7 @@ This repository provides a local `aprilaire` override and an `aprilaire_cloud` f
 | Integration | Supported use |
 |---|---|
 | Local TCP (`aprilaire`, version 1.5.0) | The networked primary thermostat (and, with the Zone 2 option, the second zone of a two-zone 6003), IAQ/equipment telemetry, a fan-mode select, Heat Blast when its state is readable, leaving/return-air sensors when installed, and reported zone count. |
-| Cloud (`aprilaire_cloud`, fork version 0.4.2) | Reported PZ1/SZ2/SZ3 zones. Setpoint writes on 6003/6003_GS use Celsius wire values and a 0.5°C grid; 8920W/8920W_GS retain their confirmed single-zone Fahrenheit-display contract and whole-Fahrenheit grid. Unknown contracts remain read-only. Existing supported dehumidifier behavior is retained. |
+| Cloud (`aprilaire_cloud`, billda 0.4.1 `main` plus the zone range lock, version 0.4.1.1) | Reported PZ1/SZ2/SZ3 zones. Setpoint writes on 6003/6003_GS use Celsius wire values and a 0.5°C grid; 8920W/8920W_GS retain their confirmed single-zone Fahrenheit-display contract and whole-Fahrenheit grid. Unknown contracts remain read-only. Existing supported dehumidifier behavior is retained. |
 
 The tested 6003 serves Zone 2 locally on a second connection (see [Zone 2 through a second connection](#zone-2-through-a-second-connection)). Three-zone or larger systems are untested. Cloud SZ2 writes were previously reported on one two-zone 6003 installation; other configurations require their own validation.
 

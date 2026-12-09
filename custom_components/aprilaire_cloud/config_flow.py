@@ -136,10 +136,9 @@ class AprilaireCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         await client.async_authenticate()
         user = await client.async_get_user()
         hierarchy = await client.async_get_hierarchy()
-        (
-            summary,
-            classification_complete,
-        ) = await self._async_get_supported_device_summary(client, hierarchy)
+        summary, classification_complete = await self._async_get_supported_device_summary(
+            client, hierarchy
+        )
         if summary.total_devices == 0 or (
             classification_complete and summary.supported_devices == 0
         ):
@@ -265,7 +264,9 @@ class AprilaireCloudConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             summary.unsupported_devices,
             summary.pending_classification_devices,
         )
-        classification_complete = websocket_complete and summary.pending_classification_devices == 0
+        classification_complete = (
+            websocket_complete and summary.pending_classification_devices == 0
+        )
         return summary, classification_complete
 
 
