@@ -24,7 +24,11 @@ RETRY_CONNECTION_INTERVAL = 10
 WAIT_TIMEOUT = 30
 SENSOR_POLL_INTERVAL = 60
 HEAT_BLAST_CONFIRM_TIMEOUT = 5
+OUTDOOR_TEMPERATURE_CONFIRM_TIMEOUT = 5
 MODEL_6003 = 28
+# The temperature byte carries 0..63 degrees plus a sign bit.
+OUTDOOR_TEMPERATURE_MIN = -63.5
+OUTDOOR_TEMPERATURE_MAX = 63.5
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -168,6 +172,38 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         if result is None or result.get(Attribute.HEAT_BLAST) != int(enabled):
             raise HomeAssistantError(
                 f"The thermostat did not turn Heat Blast {'on' if enabled else 'off'}"
+            )
+
+    async def async_set_outdoor_temperature(self, temperature: float) -> None:
+        """Send an outdoor temperature for "Outdoor Temperature Sensor: Automation".
+
+        The thermostat only accepts this write when the installer setting is
+        Automation; otherwise it NACKs it (0x12). Spec 5.4 wants the value
+        refreshed more often than every ten minutes, and closing the installer
+        menu clears it; a stale value raises an outdoor temperature fault on the
+        screen and in the AprilAire app. The value is rounded to the half
+        degree the protocol carries.
+        """
+        if not self._connected:
+            raise HomeAssistantError("The AprilAire thermostat is not connected")
+        if not OUTDOOR_TEMPERATURE_MIN <= temperature <= OUTDOOR_TEMPERATURE_MAX:
+            raise HomeAssistantError(
+                f"Outdoor temperature {temperature} °C is outside "
+                f"{OUTDOOR_TEMPERATURE_MIN}..{OUTDOOR_TEMPERATURE_MAX} °C"
+            )
+        try:
+            await self.client.set_written_outdoor_temperature_value(round(temperature * 2) / 2)
+            result = await self.client.read_written_outdoor_temperature_and_wait(
+                OUTDOOR_TEMPERATURE_CONFIRM_TIMEOUT
+            )
+        except AprilaireResponseError as err:
+            _LOGGER.debug("Outdoor temperature read-back failed: %s", err)
+            result = None
+        await self.client.read_sensors()
+        if not result or result.get(Attribute.OUTDOOR_SENSOR_STATUS) != 0:
+            raise HomeAssistantError(
+                "The thermostat did not accept the outdoor temperature; "
+                'check that the installer setting "Outdoor Temperature Sensor" is Automation'
             )
 
     async def _periodic_sensor_poll(self) -> None:

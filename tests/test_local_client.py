@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 from pyaprilaire.client import AprilaireClient
 from pyaprilaire.const import Attribute
 from pyaprilaire.packet import MAPPING, Packet
@@ -23,6 +24,7 @@ from custom_components.aprilaire import coordinator as coordinator_module  # noq
 from custom_components.aprilaire.coordinator import AprilaireCoordinator  # noqa: E402
 
 NACK_UNKNOWN_ATTRIBUTE = 0x07
+NACK_NOT_WRITEABLE_IN_CONFIGURATION = 0x12
 
 # Synthetic payloads in the shapes observed on a 6003 (model 28).
 REPLIES = {
@@ -50,13 +52,17 @@ def frame(body, sequence):
 
 
 class FakeThermostat:
-    """Answer each read request on a fake transport, and Heat Blast writes."""
+    """Answer each read request on a fake transport, and Heat Blast and
+    outdoor temperature writes."""
 
     def __init__(self, loop):
         self.loop = loop
         self.replies = deepcopy(REPLIES)
         self.nacks = dict(NACKS)
         self.connections = []
+        # Installer setting "Outdoor Temperature Sensor": False = No, True = Automation.
+        self.outdoor_automation = False
+        self.outdoor_writes = []
 
     async def connect(self, factory, host, port):
         protocol = factory()
@@ -76,6 +82,15 @@ class FakeTransport:
         action, key, sequence = data[4], tuple(data[5:7]), data[1]
         if action == 1 and key == (3, 5):  # Heat Blast write
             self.thermostat.replies[key] = [data[7]]
+            return
+        if action == 1 and key == (5, 4):  # written outdoor temperature
+            self.thermostat.outdoor_writes.append(data[8])
+            if not self.thermostat.outdoor_automation:
+                body = [6, NACK_NOT_WRITEABLE_IN_CONFIGURATION]
+                self.thermostat.loop.call_soon(self.protocol.data_received, frame(body, sequence))
+                return
+            self.thermostat.replies[key] = [0, data[8]]
+            self.thermostat.replies[(5, 2)][2:4] = [0, data[8]]
             return
         if action != 2:
             return
@@ -155,6 +170,58 @@ async def test_heat_blast_write_is_confirmed_through_the_real_client(thermostat)
         assert await coordinator.wait_for_ready(AsyncMock())
         await coordinator.async_set_heat_blast(True)
         assert coordinator.data[Attribute.HEAT_BLAST] == 1
+    finally:
+        await coordinator.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_outdoor_temperature_write_is_confirmed_in_automation(thermostat):
+    thermostat.outdoor_automation = True
+    coordinator = make_coordinator()
+    try:
+        await coordinator.start_listen()
+        assert await coordinator.wait_for_ready(AsyncMock())
+        await coordinator.async_set_outdoor_temperature(-5.4)
+        # -5.4 is sent as -5.5: 5 + 64 (half degree) + 128 (negative).
+        assert thermostat.outdoor_writes == [197]
+        assert coordinator.data[Attribute.OUTDOOR_SENSOR_STATUS] == 0
+        assert coordinator.data[Attribute.OUTDOOR_SENSOR] == -5.5
+        await wait_until(
+            lambda: (
+                coordinator.data.get(Attribute.OUTDOOR_TEMPERATURE_CONTROLLING_SENSOR_VALUE) == -5.5
+            )
+        )
+    finally:
+        await coordinator.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_outdoor_temperature_write_refused_without_automation(thermostat):
+    coordinator = make_coordinator()
+    try:
+        await coordinator.start_listen()
+        assert await coordinator.wait_for_ready(AsyncMock())
+        with pytest.raises(HomeAssistantError, match="Automation"):
+            await coordinator.async_set_outdoor_temperature(-5)
+        assert thermostat.outdoor_writes == [133]
+        # The refusal must not mark the attribute unsupported: switching the
+        # installer setting to Automation makes the next write work.
+        thermostat.outdoor_automation = True
+        await coordinator.async_set_outdoor_temperature(-5)
+        assert coordinator.data[Attribute.OUTDOOR_SENSOR] == -5
+    finally:
+        await coordinator.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_outdoor_temperature_out_of_range_is_not_sent(thermostat):
+    coordinator = make_coordinator()
+    try:
+        await coordinator.start_listen()
+        assert await coordinator.wait_for_ready(AsyncMock())
+        with pytest.raises(HomeAssistantError, match="outside"):
+            await coordinator.async_set_outdoor_temperature(70)
+        assert thermostat.outdoor_writes == []
     finally:
         await coordinator.async_stop()
 

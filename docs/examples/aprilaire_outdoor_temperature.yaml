@@ -1,0 +1,55 @@
+# Home Assistant package: feed the AprilAire 6000 its outdoor temperature.
+#
+# Needs the installer setting "Outdoor Temperature Sensor" = Automation.
+# The thermostat drops a written value after 10 minutes and when the installer
+# menu closes, then shows "lost outdoor automation" and the AprilAire app sends
+# "Outdoor temperature fault". Sending every 2 minutes keeps a wide margin and
+# refills the value within 2 minutes of leaving the installer menu.
+#
+# Install: copy to /config/packages/ (configuration.yaml must have
+# `homeassistant: packages: !include_dir_named packages`) and restart.
+# Change SOURCE below if the weather entity has another name.
+
+automation:
+  - id: aprilaire_outdoor_temperature_feed
+    alias: "AprilAire: send outdoor temperature"
+    description: >-
+      Sends weather.forecast_home's temperature to the AprilAire thermostat
+      (Outdoor Temperature Sensor = Automation) every 2 minutes.
+    mode: single
+    variables:
+      source: weather.forecast_home
+    triggers:
+      - trigger: time_pattern
+        minutes: "/2"
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id: weather.forecast_home
+        attribute: temperature
+      # A thermostat reboot (power loss) or leaving the installer menu clears
+      # the value: the outdoor sensor goes unavailable, or the climate entity
+      # comes back after a reconnect. Resend at once instead of waiting for the
+      # next 2-minute tick. Rename these to your thermostat's entities.
+      - trigger: state
+        entity_id: sensor.upstairs_hallway_aprilaire_outdoor_temperature_controlling_sensor
+        to: unavailable
+        for: "00:00:05"
+      - trigger: state
+        entity_id: climate.upstairs_hallway_aprilaire_thermostat
+        from: unavailable
+        for: "00:00:05"
+    conditions:
+      - condition: template
+        value_template: "{{ state_attr(source, 'temperature') is number }}"
+    actions:
+      - action: aprilaire.set_outdoor_temperature
+        continue_on_error: true
+        data:
+          temperature: >-
+            {% set t = state_attr(source, 'temperature') | float %}
+            {% if state_attr(source, 'temperature_unit') == '°F' %}
+              {{ ((t - 32) * 5 / 9) | round(1) }}
+            {% else %}
+              {{ t }}
+            {% endif %}
