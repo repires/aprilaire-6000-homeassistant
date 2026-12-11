@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import weakref
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, override
 
@@ -30,6 +31,16 @@ RETRY_CONNECTION_INTERVAL = 10
 # reconnecting (a quick reopen can land on the thermostat's second slot, which answers as
 # Zone 2). Entities stay available through such a planned reconnect for this long.
 PLANNED_RECONNECT_GRACE = 60
+# With both slots taken, the 6003 still accepts a connection but never answers it. A
+# slot is often taken by a connection that has already closed: the thermostat frees it
+# 10 s to about 100 s later. A connection that receives nothing for
+# SILENT_CONNECTION_TIMEOUT is closed and reopened after SILENT_RECONNECT_WAIT, giving
+# the thermostat time to free the slot. Healthy connections answer the 60 s sensor
+# poll, so they never go this long without data.
+SILENT_CONNECTION_TIMEOUT = 150
+SILENT_RECONNECT_WAIT = 120
+# Keys of pyaprilaire's own connection-state updates; any other key came from the thermostat.
+CONNECTION_STATE_KEYS = frozenset({Attribute.CONNECTED, Attribute.STOPPED, Attribute.RECONNECTING})
 WAIT_TIMEOUT = 30
 SENSOR_POLL_INTERVAL = 60
 HEAT_BLAST_CONFIRM_TIMEOUT = 5
@@ -51,6 +62,18 @@ _LOGGER = logging.getLogger(__name__)
 EXTENDED_MODELS = UPSTREAM_MODELS
 
 AprilaireConfigEntry = ConfigEntry["AprilaireCoordinator"]
+
+# When each client last connected or received thermostat data (time.monotonic()). Kept
+# per client because a zone router can move a client to another zone's coordinator.
+_LAST_ACTIVITY: weakref.WeakKeyDictionary[AprilaireClient, float] = weakref.WeakKeyDictionary()
+
+
+def note_client_activity(client: AprilaireClient, data: dict[str, Any]) -> None:
+    """Record a fresh connection or thermostat data on `client`."""
+    if data.keys() - CONNECTION_STATE_KEYS or (
+        data.get(Attribute.CONNECTED) and not data.get(Attribute.RECONNECTING)
+    ):
+        _LAST_ACTIVITY[client] = time.monotonic()
 
 
 class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
@@ -80,6 +103,7 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         )
         self.data: dict[str, Any] = {}
         self._sensor_poll_task: asyncio.Task[None] | None = None
+        self._silent_reconnect_task: asyncio.Future[None] | None = None
         self._raw_data: dict[str, Any] = {}
         self._host = host
         self._port = port
@@ -102,6 +126,7 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
 
     def _client_data(self, client: AprilaireClient, data: dict[str, Any]) -> None:
         """Pass a client's update on, through the zone router when there is one."""
+        note_client_activity(client, data)
         if self.router is not None:
             self.router.on_data(client, data)
         else:
@@ -327,14 +352,43 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         """Poll the attributes the thermostat does not report through COS."""
         while True:
             await asyncio.sleep(SENSOR_POLL_INTERVAL)
+            if self._reconnect_if_silent():
+                continue
             try:
                 await self._poll_once()
             except Exception:
                 _LOGGER.debug("Periodic sensor poll skipped", exc_info=True)
 
+    def _reconnect_if_silent(self) -> bool:
+        """Reopen a connection the thermostat accepted but has stopped answering."""
+        client = self.client
+        if not self._connected or client.reconnecting or client.stopped:
+            return False
+        last = _LAST_ACTIVITY.get(client)
+        if last is None:
+            # No update yet from this client: start counting now.
+            _LAST_ACTIVITY[client] = time.monotonic()
+            return False
+        silent_for = time.monotonic() - last
+        if silent_for < SILENT_CONNECTION_TIMEOUT:
+            return False
+        _LOGGER.warning(
+            "AprilAire zone %s connection got no data for %.0f s (the thermostat may still "
+            "hold an old connection's slot); reconnecting in %d s",
+            self.zone,
+            silent_for,
+            SILENT_RECONNECT_WAIT,
+        )
+        _LAST_ACTIVITY[client] = time.monotonic()
+        # pyaprilaire has no public call to reopen a connection after a wait.
+        self._silent_reconnect_task = asyncio.ensure_future(
+            client._reconnect(SILENT_RECONNECT_WAIT)
+        )
+        return True
+
     async def _poll_once(self) -> None:
         """Read the full sensor array (LAT/ODT), Heat Blast and status, and catch up
-        on initialization reads that timed out.
+        on initialization reads that timed out (including CONTROL 1 and the name).
 
         Right after an HA restart the 6003 can leave initialization reads
         unanswered. Zone count (SETUP 10) and Heat Blast (SCHEDULING 5) are not
@@ -344,6 +398,9 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         if not self._connected:
             return
         data = self.data
+        # Catch-up checks look at what the thermostat sent: `data` also holds values
+        # `_normalize_sensors` filled in from fallbacks.
+        raw = getattr(self, "_raw_data", data)
         client = self.client
         is_6003 = data.get(Attribute.MODEL_NUMBER) == MODEL_6003
         reads: list[Callable[[], Awaitable[Any]]] = []
@@ -355,8 +412,18 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
             reads.append(client.read_zone_system_settings)
         if Attribute.HUMIDIFICATION_AVAILABLE not in data:
             reads.append(client.read_thermostat_iaq_available)
-        if Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS not in data:
+        if Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS not in raw:
             reads.append(client.read_sensors)
+        # Mode and setpoints (CONTROL 1) and the zone name come only from the
+        # connect reads and from COS when they change, so a connection whose
+        # connect reads went unanswered would otherwise never get them.
+        if Attribute.MODE not in raw:
+            reads.append(client.read_control)
+        if Attribute.NAME not in raw and client.is_thermostat_name_supported():
+            reads.append(client.read_thermostat_name)
+        if getattr(self, "router", None) is not None:
+            # Lets the router check that this connection still answers as its zone.
+            reads.append(client.read_mac_address)
         reads += [client.read_thermostat_status, client.read_iaq_status]
         for read in reads:
             await read()
@@ -404,6 +471,11 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
     async def async_stop(self) -> None:
         """Cancel and await all tasks owned by this entry."""
         self.stop_listen()
+        if self._silent_reconnect_task and not self._silent_reconnect_task.done():
+            self._silent_reconnect_task.cancel()
+        self._silent_reconnect_task = None
+        if self.router is not None:
+            self.router.cancel_reconnects()
         if self._planned_reconnect_unsub:
             self._planned_reconnect_unsub()
             self._planned_reconnect_unsub = None

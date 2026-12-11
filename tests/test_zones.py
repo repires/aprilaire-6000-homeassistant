@@ -2,7 +2,9 @@
 
 The fake thermostat gives each new connection the lowest free slot: slot 1
 answers as Zone 1 (model 28), slot 2 as Zone 2 (model 25, "Basement"), and a
-third connection is refused, as the tested 6003 does.
+third connection is refused. With `silent_when_full` set, the third connection is
+accepted and never answered instead, as the tested 6003 does when a closed
+connection still holds a slot.
 """
 
 import asyncio
@@ -33,6 +35,8 @@ class ZonedThermostat:
         self.forced_slots: list[int] = []
         self.writes: list[tuple[int, tuple[int, int], list[int]]] = []
         self.refused = 0
+        self.silent_when_full = False
+        self.silent: list[SilentTransport] = []
 
     def free_slot(self):
         free = [slot for slot in (1, 2) if slot not in self.slots]
@@ -46,6 +50,12 @@ class ZonedThermostat:
 
     async def connect(self, factory, host, port):
         slot = self.free_slot()
+        if slot is None and self.silent_when_full:
+            protocol = factory()
+            transport = SilentTransport(protocol)
+            self.silent.append(transport)
+            protocol.connection_made(transport)
+            return transport, protocol
         if slot is None:
             self.refused += 1
             raise ConnectionRefusedError("both slots in use")
@@ -88,6 +98,27 @@ class ZonedTransport:
             self.protocol.connection_lost(None)
 
 
+class SilentTransport:
+    """A connection the thermostat accepted without a slot: it never answers."""
+
+    def __init__(self, protocol):
+        self.protocol = protocol
+        self.closed = False
+
+    def write(self, data):
+        pass
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            self.protocol.connection_lost(None)
+
+
+def stale_slot(zoned, slot):
+    """Occupy `slot` as a closed connection the thermostat has not released yet."""
+    zoned.slots[slot] = ZonedTransport(zoned, SimpleNamespace(connection_lost=lambda _: None), slot)
+
+
 @pytest.fixture
 async def zoned(monkeypatch):
     loop = asyncio.get_running_loop()
@@ -126,6 +157,7 @@ async def start_both(zone_1, zone_2):
 def test_zone_follows_the_reported_model():
     assert zone_for_model(28) == 1
     assert zone_for_model(25) == 2
+    assert zone_for_model(26) is None
 
 
 @pytest.mark.asyncio
@@ -260,3 +292,128 @@ def test_zone_sensors_wait_for_the_zone_name():
     [entity] = build()
     assert entity.device_info["name"] == "Basement"
     assert entity.unique_id == "02:00:00:00:00:01_zone2_indoor_temperature_controlling_sensor"
+
+
+@pytest.fixture
+def fast_watchdog(monkeypatch):
+    # Above the 2 s pyaprilaire waits after connecting before its first reads.
+    monkeypatch.setattr(coordinator_module, "SENSOR_POLL_INTERVAL", 0.2)
+    monkeypatch.setattr(coordinator_module, "SILENT_CONNECTION_TIMEOUT", 3)
+    monkeypatch.setattr(coordinator_module, "SILENT_RECONNECT_WAIT", 0.05)
+
+
+@pytest.mark.asyncio
+async def test_silent_zone_2_connection_is_reopened_once_its_slot_is_free(zoned, fast_watchdog):
+    # After an HA restart the old Zone 2 connection still holds slot 2.
+    zoned.silent_when_full = True
+    stale_slot(zoned, 2)
+    zone_1, zone_2 = make_zones()
+    try:
+        await zone_1.start_listen()
+        assert await zone_1.wait_for_ready(AsyncMock())
+        await zone_2.start_listen()
+        await wait_until(lambda: len(zoned.silent) == 1)
+        await asyncio.sleep(1)
+        assert Attribute.NAME not in zone_2.data
+
+        zoned.slots.pop(2)  # the thermostat finally frees the slot
+        await wait_until(lambda: zone_2.data.get(Attribute.NAME) == "Basement")
+        assert zone_2.data[Attribute.CONNECTED]
+        assert all(transport.closed for transport in zoned.silent)
+        assert zone_1.data[Attribute.NAME] == "Synthetic Zone"
+    finally:
+        await zone_2.async_stop()
+        await zone_1.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_silent_zone_1_connection_recovers_when_slot_1_frees(zoned, fast_watchdog):
+    # Zone 2 holds slot 2 and a closed connection still holds slot 1, so the
+    # Zone 1 connection is accepted but never answered.
+    zoned.silent_when_full = True
+    zone_1, zone_2 = make_zones()
+    try:
+        await start_both(zone_1, zone_2)
+        # The hourly reconnect closes slot 1; the thermostat keeps it taken.
+        reconnect = asyncio.ensure_future(zone_1.client._reconnect(0.2))
+        await wait_until(lambda: 1 not in zoned.slots)
+        stale_slot(zoned, 1)
+        await reconnect
+        await wait_until(lambda: len(zoned.silent) == 1)
+        zone_1.data.pop(Attribute.NAME)
+        await asyncio.sleep(1)
+        assert Attribute.NAME not in zone_1.data
+
+        zoned.slots.pop(1)
+        await wait_until(lambda: zone_1.data.get(Attribute.NAME) == "Synthetic Zone")
+        assert zone_1.data[Attribute.MODEL_NUMBER] == 28
+        assert zone_2.data[Attribute.NAME] == "Basement"
+    finally:
+        await zone_2.async_stop()
+        await zone_1.async_stop()
+
+
+@pytest.mark.asyncio
+async def test_answering_connections_are_left_alone(zoned, fast_watchdog):
+    zone_1, zone_2 = make_zones()
+    try:
+        await start_both(zone_1, zone_2)
+        clients = (zone_1.client, zone_2.client)
+        protocols = (zone_1.client.protocol, zone_2.client.protocol)
+        await asyncio.sleep(5)
+        assert (zone_1.client, zone_2.client) == clients
+        assert (zone_1.client.protocol, zone_2.client.protocol) == protocols
+    finally:
+        await zone_2.async_stop()
+        await zone_1.async_stop()
+
+
+def _router_with_fake_clients():
+    delivered = {1: [], 2: []}
+
+    def fake_zone(zone):
+        return SimpleNamespace(
+            zone=zone,
+            client=SimpleNamespace(_reconnect=AsyncMock()),
+            async_set_updated_data=lambda data, zone=zone: delivered[zone].append(data),
+        )
+
+    zone_1, zone_2 = fake_zone(1), fake_zone(2)
+    return AprilaireZoneRouter([zone_1, zone_2]), zone_1, zone_2, delivered
+
+
+@pytest.mark.asyncio
+async def test_connection_answering_as_another_model_is_reopened_not_bound():
+    router, zone_1, zone_2, delivered = _router_with_fake_clients()
+    client = zone_2.client
+
+    router.on_data(client, {Attribute.CONNECTED: True})
+    router.on_data(client, {Attribute.MODEL_NUMBER: 26, Attribute.MODE: 1})
+    router.on_data(client, {Attribute.MODE: 1})
+    await asyncio.sleep(0)
+
+    assert delivered[2] == [{Attribute.CONNECTED: False}]
+    assert delivered[1] == []
+    assert zone_2.client is client
+    client._reconnect.assert_awaited_once()
+    router.cancel_reconnects()
+
+
+@pytest.mark.asyncio
+async def test_connection_whose_model_changes_is_dropped():
+    router, zone_1, zone_2, delivered = _router_with_fake_clients()
+    client = zone_1.client
+
+    router.on_data(client, {Attribute.MODEL_NUMBER: 28, Attribute.NAME: "Whole Home"})
+    router.on_data(client, {Attribute.MODEL_NUMBER: 28})
+    assert len(delivered[1]) == 2
+    client._reconnect.assert_not_called()
+
+    router.on_data(client, {Attribute.MODEL_NUMBER: 25, Attribute.NAME: "Basement"})
+    router.on_data(client, {Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_VALUE: 21.5})
+    await asyncio.sleep(0)
+    assert delivered[1][-1] == {Attribute.CONNECTED: False}
+    assert all(Attribute.NAME not in d or d[Attribute.NAME] == "Whole Home" for d in delivered[1])
+    assert delivered[2] == []
+    client._reconnect.assert_awaited_once()
+    router.cancel_reconnects()
