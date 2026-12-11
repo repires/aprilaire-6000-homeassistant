@@ -388,7 +388,7 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
 
     async def _poll_once(self) -> None:
         """Read the full sensor array (LAT/ODT), Heat Blast and status, and catch up
-        on initialization reads that timed out.
+        on initialization reads that timed out (including CONTROL 1 and the name).
 
         Right after an HA restart the 6003 can leave initialization reads
         unanswered. Zone count (SETUP 10) and Heat Blast (SCHEDULING 5) are not
@@ -398,6 +398,9 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         if not self._connected:
             return
         data = self.data
+        # Catch-up checks look at what the thermostat sent: `data` also holds values
+        # `_normalize_sensors` filled in from fallbacks.
+        raw = getattr(self, "_raw_data", data)
         client = self.client
         is_6003 = data.get(Attribute.MODEL_NUMBER) == MODEL_6003
         reads: list[Callable[[], Awaitable[Any]]] = []
@@ -409,8 +412,15 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
             reads.append(client.read_zone_system_settings)
         if Attribute.HUMIDIFICATION_AVAILABLE not in data:
             reads.append(client.read_thermostat_iaq_available)
-        if Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS not in data:
+        if Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS not in raw:
             reads.append(client.read_sensors)
+        # Mode and setpoints (CONTROL 1) and the zone name come only from the
+        # connect reads and from COS when they change, so a connection whose
+        # connect reads went unanswered would otherwise never get them.
+        if Attribute.MODE not in raw:
+            reads.append(client.read_control)
+        if Attribute.NAME not in raw and client.is_thermostat_name_supported():
+            reads.append(client.read_thermostat_name)
         reads += [client.read_thermostat_status, client.read_iaq_status]
         for read in reads:
             await read()

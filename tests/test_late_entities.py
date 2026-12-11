@@ -175,6 +175,9 @@ def _poll_coordinator(data, unsupported=()):
         read_zone_system_settings=read((1, 10)),
         read_thermostat_iaq_available=read((2, 7)),
         read_sensors=read((5, 2)),
+        read_control=read((2, 1)),
+        read_thermostat_name=read((8, 4)),
+        is_thermostat_name_supported=lambda: True,
         read_thermostat_status=AsyncMock(),
         read_iaq_status=AsyncMock(),
     )
@@ -190,8 +193,9 @@ async def test_poll_rereads_initialization_data_that_never_arrived(monkeypatch):
     monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
     coordinator, reads = _poll_coordinator({Attribute.MODEL_NUMBER: 28})
     await coordinator._poll_once()
-    # SENSORS 1 always; then catch-up: SCHEDULING 5, SETUP 10, CONTROL 7, SENSORS 2.
-    assert set(reads) == {(5, 1), (3, 5), (1, 10), (2, 7), (5, 2)}
+    # SENSORS 1 always; then catch-up: SCHEDULING 5, SETUP 10, CONTROL 7, SENSORS 2,
+    # CONTROL 1 and the name.
+    assert set(reads) == {(5, 1), (3, 5), (1, 10), (2, 7), (5, 2), (2, 1), (8, 4)}
 
 
 @pytest.mark.asyncio
@@ -208,6 +212,8 @@ async def test_poll_skips_catch_up_once_data_is_present(monkeypatch):
             Attribute.ZONE_COUNT: 2,
             Attribute.HUMIDIFICATION_AVAILABLE: 2,
             Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS: 0,
+            Attribute.MODE: 2,
+            Attribute.NAME: "Whole Home",
         }
     )
     await coordinator._poll_once()
@@ -227,6 +233,8 @@ async def test_poll_does_not_probe_6003_attributes_on_other_models(monkeypatch):
             Attribute.MODEL_NUMBER: 7,
             Attribute.HUMIDIFICATION_AVAILABLE: 0,
             Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS: 0,
+            Attribute.MODE: 2,
+            Attribute.NAME: "Whole Home",
         }
     )
     await coordinator._poll_once()
@@ -247,6 +255,8 @@ async def test_poll_skips_sensor_array_the_model_refused(monkeypatch):
             Attribute.MODEL_NUMBER: 7,
             Attribute.HUMIDIFICATION_AVAILABLE: 0,
             Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS: 0,
+            Attribute.MODE: 2,
+            Attribute.NAME: "Whole Home",
         },
         unsupported={(FunctionalDomain.SENSORS, 1)},
     )
@@ -261,3 +271,29 @@ async def test_poll_does_nothing_while_disconnected():
     await coordinator._poll_once()
     assert reads == []
     coordinator.client.read_thermostat_status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_poll_rereads_sensors_hidden_by_the_built_in_fallback(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from custom_components.aprilaire import coordinator as module
+
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    raw = {
+        Attribute.MODEL_NUMBER: 25,
+        Attribute.HEAT_BLAST: 0,
+        Attribute.ZONE_COUNT: 2,
+        Attribute.HUMIDIFICATION_AVAILABLE: 2,
+        Attribute.MODE: 2,
+        Attribute.NAME: "Basement",
+        Attribute.BUILT_IN_TEMPERATURE_SENSOR_STATUS: 0,
+        Attribute.BUILT_IN_TEMPERATURE_SENSOR_VALUE: 23.0,
+    }
+    coordinator, reads = _poll_coordinator(dict(raw))
+    coordinator.zone = 2
+    coordinator._raw_data = raw
+    coordinator.data = coordinator._normalize_sensors(raw)
+    assert coordinator.data[Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_STATUS] == 0
+    await coordinator._poll_once()
+    assert (5, 2) in reads
