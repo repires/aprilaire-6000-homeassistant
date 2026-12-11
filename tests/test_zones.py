@@ -157,6 +157,7 @@ async def start_both(zone_1, zone_2):
 def test_zone_follows_the_reported_model():
     assert zone_for_model(28) == 1
     assert zone_for_model(25) == 2
+    assert zone_for_model(26) is None
 
 
 @pytest.mark.asyncio
@@ -365,3 +366,54 @@ async def test_answering_connections_are_left_alone(zoned, fast_watchdog):
     finally:
         await zone_2.async_stop()
         await zone_1.async_stop()
+
+
+def _router_with_fake_clients():
+    delivered = {1: [], 2: []}
+
+    def fake_zone(zone):
+        return SimpleNamespace(
+            zone=zone,
+            client=SimpleNamespace(_reconnect=AsyncMock()),
+            async_set_updated_data=lambda data, zone=zone: delivered[zone].append(data),
+        )
+
+    zone_1, zone_2 = fake_zone(1), fake_zone(2)
+    return AprilaireZoneRouter([zone_1, zone_2]), zone_1, zone_2, delivered
+
+
+@pytest.mark.asyncio
+async def test_connection_answering_as_another_model_is_reopened_not_bound():
+    router, zone_1, zone_2, delivered = _router_with_fake_clients()
+    client = zone_2.client
+
+    router.on_data(client, {Attribute.CONNECTED: True})
+    router.on_data(client, {Attribute.MODEL_NUMBER: 26, Attribute.MODE: 1})
+    router.on_data(client, {Attribute.MODE: 1})
+    await asyncio.sleep(0)
+
+    assert delivered[2] == [{Attribute.CONNECTED: False}]
+    assert delivered[1] == []
+    assert zone_2.client is client
+    client._reconnect.assert_awaited_once()
+    router.cancel_reconnects()
+
+
+@pytest.mark.asyncio
+async def test_connection_whose_model_changes_is_dropped():
+    router, zone_1, zone_2, delivered = _router_with_fake_clients()
+    client = zone_1.client
+
+    router.on_data(client, {Attribute.MODEL_NUMBER: 28, Attribute.NAME: "Whole Home"})
+    router.on_data(client, {Attribute.MODEL_NUMBER: 28})
+    assert len(delivered[1]) == 2
+    client._reconnect.assert_not_called()
+
+    router.on_data(client, {Attribute.MODEL_NUMBER: 25, Attribute.NAME: "Basement"})
+    router.on_data(client, {Attribute.INDOOR_TEMPERATURE_CONTROLLING_SENSOR_VALUE: 21.5})
+    await asyncio.sleep(0)
+    assert delivered[1][-1] == {Attribute.CONNECTED: False}
+    assert all(Attribute.NAME not in d or d[Attribute.NAME] == "Whole Home" for d in delivered[1])
+    assert delivered[2] == []
+    client._reconnect.assert_awaited_once()
+    router.cancel_reconnects()

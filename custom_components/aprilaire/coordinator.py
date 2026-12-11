@@ -33,12 +33,12 @@ RETRY_CONNECTION_INTERVAL = 10
 PLANNED_RECONNECT_GRACE = 60
 # With both slots taken, the 6003 still accepts a connection but never answers it. A
 # slot is often taken by a connection that has already closed: the thermostat frees it
-# 10 s to over 40 s later. A connection that receives nothing for
+# 10 s to about 100 s later. A connection that receives nothing for
 # SILENT_CONNECTION_TIMEOUT is closed and reopened after SILENT_RECONNECT_WAIT, giving
 # the thermostat time to free the slot. Healthy connections answer the 60 s sensor
 # poll, so they never go this long without data.
 SILENT_CONNECTION_TIMEOUT = 150
-SILENT_RECONNECT_WAIT = 60
+SILENT_RECONNECT_WAIT = 120
 # Keys of pyaprilaire's own connection-state updates; any other key came from the thermostat.
 CONNECTION_STATE_KEYS = frozenset({Attribute.CONNECTED, Attribute.STOPPED, Attribute.RECONNECTING})
 WAIT_TIMEOUT = 30
@@ -421,6 +421,9 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
             reads.append(client.read_control)
         if Attribute.NAME not in raw and client.is_thermostat_name_supported():
             reads.append(client.read_thermostat_name)
+        if getattr(self, "router", None) is not None:
+            # Lets the router check that this connection still answers as its zone.
+            reads.append(client.read_mac_address)
         reads += [client.read_thermostat_status, client.read_iaq_status]
         for read in reads:
             await read()
@@ -471,6 +474,8 @@ class AprilaireCoordinator(BaseDataUpdateCoordinatorProtocol):
         if self._silent_reconnect_task and not self._silent_reconnect_task.done():
             self._silent_reconnect_task.cancel()
         self._silent_reconnect_task = None
+        if self.router is not None:
+            self.router.cancel_reconnects()
         if self._planned_reconnect_unsub:
             self._planned_reconnect_unsub()
             self._planned_reconnect_unsub = None
